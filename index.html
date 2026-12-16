@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Jessica Emik</title>
+<title>SEEDHOUND — 12-Word Phrase Balance Scanner</title>
 <style>
 :root{
 --bg:#080a0e; --panel:#0f131a; --panel2:#131924; --line:#1e2635;
@@ -244,7 +244,6 @@ phrases:0, lastPhrase:null, lastBatch:null, lastBtc:null
 };
 const ETH_Q = [], BTC_Q = [], ETH_MAXQ = 4000, BTC_MAXQ = 200;
 const BATCH = 20, MAX_CONC = 4;
-
 const NO_BATCH = new Set();
 const DEAD = new Set();
 
@@ -260,7 +259,6 @@ function fmtBig(n){
   const m = n / Math.pow(10, e);
   return m.toFixed(2) + 'e' + e;
 }
-
 const buf = new Uint32Array(1);
 function ri(n){ const lim = Math.floor(4294967296/n)*n; let x; do{ crypto.getRandomValues(buf); x = buf[0]; } while (x >= lim); return x % n; }
 
@@ -287,7 +285,6 @@ function base58check(payload){
 const chk = S.libs.sha256(S.libs.sha256(payload)).slice(0, 4);
 return base58encode(cat(payload, chk));
 }
-
 const BECH_CHARSET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
 const BECH_GEN = [0x3b6a57b2,0x26508e6d,0x1ea119fa,0x3d4233dd,0x2a1462b3];
 function convertBits(data, from, to, pad){
@@ -548,16 +545,20 @@ function addrBTC(seed, type, idx){
   return bechEncode('bc', [0, ...convertBits(h160, 8, 5, true)], false);
 }
 
-/* ─────────── EVM endpoints ─────────── */
+/* ─────────── EVM endpoints — 11 ETH mainnet endpoints, keyless ─────────── */
 const EVM = [
 { id:'eth', label:'ETH', rpc:[
   'https://moltnode.ag/ethereum',
   'https://api.securerpc.com/v1',
   'https://rpc.payload.de',
+  'https://eth.api.pocket.network',
+  'https://eth-pokt.nodies.app',
+  'https://ethereum.publicnode.com',
+  'https://eth.drpc.org',
   'https://rpc.flashbots.net',
-  'https://ethereum-rpc.publicnode.com',
-  'https://eth.merkle.io',
-  'https://rpc.mevblocker.io'
+  'https://rpc.mevblocker.io',
+  'https://api.blockvectra.com/v1/eth_mainnet/public',
+  'https://eth.api.onfinality.io/public'
 ] },
 { id:'poly', label:'POLYGON', rpc:[
   'https://moltnode.ag/polygon',
@@ -595,6 +596,32 @@ async function rpcRound(urls, bodyArr, items, label){
     const t0 = performance.now();
     try {
       const r = await ftch(url, { method:'POST', headers:{'content-type':'application/json'}, body: sendBody });
+
+      /* 400 on a batch: could be "batch not supported" or "batch too large".
+         Probe with a single-item request to disambiguate. */
+      if (r.status === 400 && useBatch && items.length > 1){
+        try {
+          const singleBody = JSON.stringify(bodyArr[0]);
+          const r2 = await ftch(url, { method:'POST', headers:{'content-type':'application/json'}, body: singleBody });
+          if (r2.ok){
+            let j2; try { j2 = await r2.json(); } catch(e){ cool(url, 8000); err('ERR-RPC-JSON', host(url)); continue; }
+            if (j2 && typeof j2 === 'object' && j2.id !== undefined){
+              NO_BATCH.add(url);
+              uncool(url);
+              S.lastBatch = { count: 1, endpoint: host(url), ts: Date.now() };
+              if (j2.result){
+                try {
+                  const wei = BigInt(j2.result);
+                  if (wei > 0n) hit(label, sendItems[0].addr, sendItems[0].phrase, wei, sendItems[0].path, 'wei');
+                } catch(e){}
+              }
+              return;
+            }
+          }
+        } catch(e){}
+        cool(url, 8000); err('ERR-RPC-HTTP', `${host(url)} → 400 (batch+single)`); continue;
+      }
+
       if (r.status === 429){ cool(url, 15000); err('ERR-RPC-429', host(url)); continue; }
       if (!r.ok){ cool(url, 8000); err('ERR-RPC-HTTP', `${host(url)} → ${r.status}`); continue; }
       let j; try { j = await r.json(); } catch(e){ cool(url, 8000); err('ERR-RPC-JSON', host(url)); continue; }
@@ -640,13 +667,15 @@ async function ethDispatch(items){
   await Promise.all(EVM.filter(c => S.chain[c.id]).map(c => rpcRound(c.rpc, bodyArr, items, c.label)));
 }
 
-/* ─────────── BTC ─────────── */
+/* ─────────── BTC: 7 sources, different response shapes each ─────────── */
 const BTC_API = [
-  'https://blockchair.com',
-  'https://sochain.com',
-  'https://api.blockcypher.com',
-  'https://blockstream.info',
-  'https://mempool.space'
+  'https://blockchair.com',              // non-branded REST
+  'https://sochain.com',                 // non-branded REST
+  'https://api.blockcypher.com',         // non-branded REST
+  'https://blockstream.info',            // esplora
+  'https://mempool.space',               // esplora
+  'https://blockchain.info',             // plain-text /q/addressbalance
+  'https://bitcoin-rpc.publicnode.com'   // JSON-RPC scantxoutset (slow, last resort)
 ];
 
 async function btcCheck(item){
@@ -655,6 +684,7 @@ async function btcCheck(item){
     if (!base) return;
     try {
       let net = 0, ok = false;
+
       if (base.includes('sochain.com')){
         const r = await ftch(base + '/api/v3/balance/BTC/' + encodeURIComponent(item.addr), {}, 12000);
         if (r.status === 429){ cool(base, 20000); err('ERR-RPC-429', host(base)); continue; }
@@ -663,6 +693,7 @@ async function btcCheck(item){
         if (!j || j.status !== 'success' || !j.data){ cool(base, 10000); err('ERR-RPC-SHAPE', host(base)); continue; }
         net = Math.round(parseFloat(j.data.confirmed || '0') * 1e8);
         ok = true;
+
       } else if (base.includes('blockchair.com')){
         const r = await ftch(base + '/bitcoin/dashboards/address/' + encodeURIComponent(item.addr), {}, 12000);
         if (r.status === 429){ cool(base, 20000); err('ERR-RPC-429', host(base)); continue; }
@@ -672,6 +703,7 @@ async function btcCheck(item){
         if (!a){ cool(base, 10000); err('ERR-RPC-SHAPE', host(base)); continue; }
         net = a.balance || 0;
         ok = true;
+
       } else if (base.includes('blockcypher.com')){
         const r = await ftch(base + '/v1/btc/main/addrs/' + encodeURIComponent(item.addr) + '/balance', {}, 12000);
         if (r.status === 429){ cool(base, 20000); err('ERR-RPC-429', host(base)); continue; }
@@ -680,7 +712,35 @@ async function btcCheck(item){
         if (!j || typeof j.final_balance !== 'number'){ cool(base, 10000); err('ERR-RPC-SHAPE', host(base)); continue; }
         net = j.final_balance;
         ok = true;
+
+      } else if (base.includes('blockchain.info')){
+        /* returns plain text integer (satoshis) */
+        const r = await ftch(base + '/q/addressbalance/' + encodeURIComponent(item.addr), {}, 12000);
+        if (r.status === 429){ cool(base, 20000); err('ERR-RPC-429', host(base)); continue; }
+        if (!r.ok){ cool(base, 10000); err('ERR-RPC-HTTP', `${host(base)} → ${r.status}`); continue; }
+        const txt = (await r.text()).trim();
+        const n = parseInt(txt, 10);
+        if (!Number.isFinite(n)){ cool(base, 10000); err('ERR-RPC-SHAPE', host(base)); continue; }
+        net = n;
+        ok = true;
+
+      } else if (base.includes('bitcoin-rpc.publicnode.com')){
+        /* Bitcoin Core JSON-RPC — scantxoutset scans the UTXO set for the address.
+           Expensive (seconds per call) but works without a wallet. */
+        const body = JSON.stringify({
+          jsonrpc: '1.0', id: 'seedhound', method: 'scantxoutset',
+          params: ['start', ['addr(' + item.addr + ')']]
+        });
+        const r = await ftch(base, { method:'POST', headers:{'content-type':'application/json'}, body }, 30000);
+        if (r.status === 429){ cool(base, 20000); err('ERR-RPC-429', host(base)); continue; }
+        if (!r.ok){ cool(base, 10000); err('ERR-RPC-HTTP', `${host(base)} → ${r.status}`); continue; }
+        let j; try { j = await r.json(); } catch(e){ cool(base, 10000); err('ERR-RPC-JSON', host(base)); continue; }
+        if (!j || !j.result || j.result.success !== true){ cool(base, 10000); err('ERR-RPC-SHAPE', host(base)); continue; }
+        net = Math.round((j.result.total_amount || 0) * 1e8);
+        ok = true;
+
       } else {
+        /* esplora-compatible: blockstream.info, mempool.space */
         const r = await ftch(base + '/api/address/' + encodeURIComponent(item.addr), {}, 12000);
         if (r.status === 429){ cool(base, 20000); err('ERR-RPC-429', host(base)); continue; }
         if (!r.ok){ cool(base, 10000); err('ERR-RPC-HTTP', `${host(base)} → ${r.status}`); continue; }
@@ -690,6 +750,7 @@ async function btcCheck(item){
           + ((j.mempool_stats?.funded_txo_sum || 0) - (j.mempool_stats?.spent_txo_sum || 0));
         ok = true;
       }
+
       if (!ok) continue;
       uncool(base);
       S.lastBtc = { endpoint: host(base), ts: Date.now() };
@@ -727,7 +788,6 @@ async function probeEndpoints(){
 
 /* ─────────── producer ─────────── */
 let btcNext = 0;
-
 async function produce(){
   if (!S.running || ETH_Q.length > ETH_MAXQ) return;
   const rate = Math.max(evmOn() ? S.ethRate : 0, S.btcOn ? S.btcRate : 0);
@@ -1001,7 +1061,6 @@ function renderLive(){
   const lines = [];
   const now = Date.now();
 
-  /* mode */
   if (S.mode === 'sweep' && S.sweep){
     const n = S.sweep.slots.length;
     const pos = S.sweep.pos();
@@ -1017,7 +1076,6 @@ function renderLive(){
   }
   lines.push('');
 
-  /* current phrase */
   if (S.lastPhrase){
     lines.push('CURRENT PHRASE (most recently derived):');
     lines.push('  ' + S.lastPhrase.phrase);
@@ -1034,7 +1092,6 @@ function renderLive(){
   }
   lines.push('');
 
-  /* queue + batch */
   const evmPhrAhead = S.ethDepth > 0 ? Math.floor(ETH_Q.length / S.ethDepth) : 0;
   const btcCap = Math.min(4, Math.max(2, Math.ceil(S.btcRate / 2)));
   lines.push('QUEUE / BATCH STATE:');
@@ -1054,7 +1111,6 @@ function renderLive(){
   }
   lines.push('');
 
-  /* pool health */
   const evmChains = EVM.filter(c => S.chain[c.id]);
   const evmAll = evmChains.flatMap(c => c.rpc);
   const evmCooling = evmAll.filter(u => (S.cool[u]||0) > now).length;
@@ -1069,7 +1125,6 @@ function renderLive(){
   lines.push(`  BTC: ${btcLive} live · ${btcCooling} cooling · ${btcDead} DNS-blocked (of ${BTC_API.length} endpoints)`);
   lines.push('');
 
-  /* rates */
   if (S.running && S.t0){
     const elapsed = (now - S.t0) / 1000;
     const phrRate = elapsed > 0 ? S.phrases / elapsed : 0;

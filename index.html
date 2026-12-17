@@ -73,6 +73,9 @@ textarea:focus{outline:none;border-color:#2a8a63}
 #live{margin:0;padding:10px;background:#06080b;border:1px solid var(--line);border-radius:6px;
 font-family:var(--mono);font-size:10px;line-height:1.55;color:#9fb0c4;white-space:pre-wrap;
 word-break:break-word;max-height:400px;overflow:auto}
+#successes{margin:0;padding:10px;background:#06080b;border:1px solid var(--line);border-radius:6px;
+font-family:var(--mono);font-size:10px;line-height:1.55;color:#9fb0c4;white-space:pre;
+max-height:500px;overflow:auto}
 </style>
 </head>
 <body>
@@ -185,6 +188,11 @@ word-break:break-word;max-height:400px;overflow:auto}
 <pre id="live">Initializing…</pre>
 </div>
 
+<div class="card">
+<h2>Successful queries</h2>
+<pre id="successes">Initializing…</pre>
+</div>
+
 <footer>
 Keys never leave the browser. Derived locally, checked against public RPC. Hits persist in this browser only.
 </footer>
@@ -246,6 +254,58 @@ const ETH_Q = [], BTC_Q = [], ETH_MAXQ = 4000, BTC_MAXQ = 200;
 const BATCH = 20, MAX_CONC = 4;
 const NO_BATCH = new Set();
 const DEAD = new Set();
+
+/* ─────────── successful-query log ─────────── */
+const QLOG = {
+  perProvider: new Map(),
+  recent: [],
+  totalOk: 0,
+  totalFail: 0,
+  MAX_RECENT: 50
+};
+
+function qlogSuccess(endpoint, chain, okCount, hitCount, ms, firstAddr, totalCount){
+  let p = QLOG.perProvider.get(endpoint);
+  if (!p) p = { ok:0, fail:0, lastOk:0, sumMs:0, nMs:0, lastMs:0 };
+  QLOG.perProvider.set(endpoint, p);
+  p.ok += okCount;
+  p.lastOk = Date.now();
+  p.sumMs += ms; p.nMs++;
+  p.lastMs = ms;
+  QLOG.totalOk += okCount;
+  QLOG.recent.unshift({
+    ts: Date.now(),
+    chain,
+    count: okCount,
+    totalCount,
+    firstAddr,
+    endpoint,
+    ms,
+    hits: hitCount
+  });
+  if (QLOG.recent.length > QLOG.MAX_RECENT) QLOG.recent.length = QLOG.MAX_RECENT;
+}
+
+function qlogFail(endpoint){
+  let p = QLOG.perProvider.get(endpoint);
+  if (!p) p = { ok:0, fail:0, lastOk:0, sumMs:0, nMs:0, lastMs:0 };
+  QLOG.perProvider.set(endpoint, p);
+  p.fail++;
+  QLOG.totalFail++;
+}
+
+function shortenAddr(addr){
+  if (!addr) return '?';
+  if (addr.length <= 16) return addr;
+  return addr.slice(0, 8) + '…' + addr.slice(-6);
+}
+
+function fmtAge(ts){
+  const sec = Math.round((Date.now() - ts) / 1000);
+  if (sec < 60) return sec + 's';
+  if (sec < 3600) return Math.round(sec/60) + 'm';
+  return Math.round(sec/3600) + 'h';
+}
 
 /* ─────────── utils ─────────── */
 const $ = id => document.getElementById(id);
@@ -371,6 +431,12 @@ async function ftch(url, opt={}, ms=9000){
   throw lastErr;
 }
 
+async function plainFetch(url, ms=6000){
+  const c = new AbortController(), id = setTimeout(()=>c.abort(), ms);
+  try { return await fetch(url, { signal:c.signal, cache:'no-store' }); }
+  finally { clearTimeout(id); }
+}
+
 let rr = 0;
 function pickEp(list){
 const now = Date.now();
@@ -379,9 +445,10 @@ if (!live.length) return null;
 return live[rr++ % live.length];
 }
 function cool(url, base){
-const n = (S.fails[url] = (S.fails[url]||0) + 1);
-const ms = Math.min(120000, base * 2 ** Math.min(n, 4));
-S.cool[url] = Date.now() + ms + Math.floor(Math.random() * 1500);
+  qlogFail(host(url));
+  const n = (S.fails[url] = (S.fails[url]||0) + 1);
+  const ms = Math.min(120000, base * 2 ** Math.min(n, 4));
+  S.cool[url] = Date.now() + ms + Math.floor(Math.random() * 1500);
 }
 function uncool(url){ if (S.fails[url]){ S.fails[url] = 0; delete S.cool[url]; } }
 
@@ -545,11 +612,11 @@ function addrBTC(seed, type, idx){
   return bechEncode('bc', [0, ...convertBits(h160, 8, 5, true)], false);
 }
 
-/* ─────────── EVM endpoints — 11 ETH mainnet endpoints, keyless ─────────── */
+/* ─────────── EVM endpoints ─────────── */
 const EVM = [
 { id:'eth', label:'ETH', rpc:[
+  'https://0xrpc.io/eth',
   'https://moltnode.ag/ethereum',
-  'https://api.securerpc.com/v1',
   'https://rpc.payload.de',
   'https://eth.api.pocket.network',
   'https://eth-pokt.nodies.app',
@@ -597,8 +664,6 @@ async function rpcRound(urls, bodyArr, items, label){
     try {
       const r = await ftch(url, { method:'POST', headers:{'content-type':'application/json'}, body: sendBody });
 
-      /* 400 on a batch: could be "batch not supported" or "batch too large".
-         Probe with a single-item request to disambiguate. */
       if (r.status === 400 && useBatch && items.length > 1){
         try {
           const singleBody = JSON.stringify(bodyArr[0]);
@@ -608,13 +673,20 @@ async function rpcRound(urls, bodyArr, items, label){
             if (j2 && typeof j2 === 'object' && j2.id !== undefined){
               NO_BATCH.add(url);
               uncool(url);
-              S.lastBatch = { count: 1, endpoint: host(url), ts: Date.now() };
+              const endpoint = host(url);
+              const ms = performance.now() - t0;
+              S.lastBatch = { count: 1, endpoint, ts: Date.now() };
+              let hitCount = 0;
               if (j2.result){
                 try {
                   const wei = BigInt(j2.result);
-                  if (wei > 0n) hit(label, sendItems[0].addr, sendItems[0].phrase, wei, sendItems[0].path, 'wei');
+                  if (wei > 0n){
+                    hitCount = 1;
+                    hit(label, sendItems[0].addr, sendItems[0].phrase, wei, sendItems[0].path, 'wei');
+                  }
                 } catch(e){}
               }
+              qlogSuccess(endpoint, label, 1, hitCount, ms, sendItems[0].addr, 1);
               return;
             }
           }
@@ -630,27 +702,44 @@ async function rpcRound(urls, bodyArr, items, label){
         if (j && typeof j === 'object' && j.jsonrpc === '2.0' && j.id !== undefined){
           NO_BATCH.add(url);
           uncool(url);
-          S.lastBatch = { count: 1, endpoint: host(url), ts: Date.now() };
+          const endpoint = host(url);
+          const ms = performance.now() - t0;
+          S.lastBatch = { count: 1, endpoint, ts: Date.now() };
+          let hitCount = 0;
           if (j.result){
             try {
               const wei = BigInt(j.result);
-              if (wei > 0n) hit(label, sendItems[0].addr, sendItems[0].phrase, wei, sendItems[0].path, 'wei');
+              if (wei > 0n){
+                hitCount = 1;
+                hit(label, sendItems[0].addr, sendItems[0].phrase, wei, sendItems[0].path, 'wei');
+              }
             } catch(e){}
           }
+          qlogSuccess(endpoint, label, 1, hitCount, ms, sendItems[0].addr, 1);
           return;
         }
         cool(url, 10000); err('ERR-RPC-SHAPE', host(url)); continue;
       }
 
       uncool(url);
-      S.lastBatch = { count: sendItems.length, endpoint: host(url), ts: Date.now() };
-      S.lat.sum += performance.now() - t0; S.lat.n++;
+      const endpoint = host(url);
+      const ms = performance.now() - t0;
+      S.lastBatch = { count: sendItems.length, endpoint, ts: Date.now() };
+      S.lat.sum += ms; S.lat.n++;
       const byId = new Map(j.map(x => [x.id, x]));
+      let okCount = 0, hitCount = 0;
       for (let i=0;i<sendItems.length;i++){
         const res = byId.get(i+1);
         if (!res || res.error) continue;
         let wei; try { wei = BigInt(res.result); } catch(e){ continue; }
-        if (wei > 0n) hit(label, sendItems[i].addr, sendItems[i].phrase, wei, sendItems[i].path, 'wei');
+        okCount++;
+        if (wei > 0n){
+          hitCount++;
+          hit(label, sendItems[i].addr, sendItems[i].phrase, wei, sendItems[i].path, 'wei');
+        }
+      }
+      if (okCount > 0){
+        qlogSuccess(endpoint, label, okCount, hitCount, ms, sendItems[0].addr, sendItems.length);
       }
       return;
     } catch(e){
@@ -667,15 +756,15 @@ async function ethDispatch(items){
   await Promise.all(EVM.filter(c => S.chain[c.id]).map(c => rpcRound(c.rpc, bodyArr, items, c.label)));
 }
 
-/* ─────────── BTC: 7 sources, different response shapes each ─────────── */
+/* ─────────── BTC: 7 sources ─────────── */
 const BTC_API = [
-  'https://blockchair.com',              // non-branded REST
-  'https://sochain.com',                 // non-branded REST
-  'https://api.blockcypher.com',         // non-branded REST
-  'https://blockstream.info',            // esplora
-  'https://mempool.space',               // esplora
-  'https://blockchain.info',             // plain-text /q/addressbalance
-  'https://bitcoin-rpc.publicnode.com'   // JSON-RPC scantxoutset (slow, last resort)
+  'https://blockchair.com',
+  'https://sochain.com',
+  'https://api.blockcypher.com',
+  'https://blockstream.info',
+  'https://mempool.space',
+  'https://blockchain.info',
+  'https://bitcoin-rpc.publicnode.com'
 ];
 
 async function btcCheck(item){
@@ -683,6 +772,7 @@ async function btcCheck(item){
     const base = pickEp(BTC_API);
     if (!base) return;
     try {
+      const t0 = performance.now();
       let net = 0, ok = false;
 
       if (base.includes('sochain.com')){
@@ -714,7 +804,6 @@ async function btcCheck(item){
         ok = true;
 
       } else if (base.includes('blockchain.info')){
-        /* returns plain text integer (satoshis) */
         const r = await ftch(base + '/q/addressbalance/' + encodeURIComponent(item.addr), {}, 12000);
         if (r.status === 429){ cool(base, 20000); err('ERR-RPC-429', host(base)); continue; }
         if (!r.ok){ cool(base, 10000); err('ERR-RPC-HTTP', `${host(base)} → ${r.status}`); continue; }
@@ -725,8 +814,6 @@ async function btcCheck(item){
         ok = true;
 
       } else if (base.includes('bitcoin-rpc.publicnode.com')){
-        /* Bitcoin Core JSON-RPC — scantxoutset scans the UTXO set for the address.
-           Expensive (seconds per call) but works without a wallet. */
         const body = JSON.stringify({
           jsonrpc: '1.0', id: 'seedhound', method: 'scantxoutset',
           params: ['start', ['addr(' + item.addr + ')']]
@@ -740,7 +827,6 @@ async function btcCheck(item){
         ok = true;
 
       } else {
-        /* esplora-compatible: blockstream.info, mempool.space */
         const r = await ftch(base + '/api/address/' + encodeURIComponent(item.addr), {}, 12000);
         if (r.status === 429){ cool(base, 20000); err('ERR-RPC-429', host(base)); continue; }
         if (!r.ok){ cool(base, 10000); err('ERR-RPC-HTTP', `${host(base)} → ${r.status}`); continue; }
@@ -753,8 +839,12 @@ async function btcCheck(item){
 
       if (!ok) continue;
       uncool(base);
-      S.lastBtc = { endpoint: host(base), ts: Date.now() };
+      const endpoint = host(base);
+      const ms = performance.now() - t0;
+      S.lastBtc = { endpoint, ts: Date.now() };
+      const hitCount = net > 0 ? 1 : 0;
       if (net > 0) hit('BTC', item.addr, item.phrase, BigInt(net), item.path, 'sat');
+      qlogSuccess(endpoint, 'BTC', 1, hitCount, ms, item.addr, 1);
       return;
     } catch(e){ cool(base, 10000); err(e.name === 'AbortError' ? 'ERR-RPC-TIMEOUT' : 'ERR-RPC-REACH', host(base)); }
   }
@@ -784,6 +874,58 @@ async function probeEndpoints(){
   log('connectivity probe (direct, no proxy):\n' + rows.join('\n'), 'PROBE', 'i');
   const blocked = rows.filter(r => r.includes('BLOCKED')).length;
   if (blocked) log(`${blocked}/${rows.length} hosts DNS-blocked — proxy fallback will be used automatically`, 'PROBE', 'w');
+}
+
+/* ─────────── ChainIndex directory refresh ─────────── */
+async function refreshChainIndexRPCs(){
+  const candidates = [
+    'https://raw.githubusercontent.com/PranavGarg01/chainindex/main/chains/ethereum.json',
+    'https://raw.githubusercontent.com/PranavGarg01/chainindex/main/data/ethereum.json',
+    'https://raw.githubusercontent.com/PranavGarg01/chainindex/main/public/chains/ethereum.json',
+    'https://raw.githubusercontent.com/PranavGarg01/chainindex/main/src/data/ethereum.json',
+    'https://raw.githubusercontent.com/PranavGarg01/chainindex/master/chains/ethereum.json',
+    'https://raw.githubusercontent.com/PranavGarg01/chainindex/master/data/ethereum.json'
+  ];
+  const MAX_ADD = 25;
+  for (const url of candidates){
+    try {
+      const r = await plainFetch(url, 6000);
+      if (!r.ok) continue;
+      const j = await r.json();
+
+      let urls = [];
+      if (Array.isArray(j)) urls = j;
+      else if (Array.isArray(j.rpc)) urls = j.rpc;
+      else if (Array.isArray(j.rpcs)) urls = j.rpcs;
+      else if (Array.isArray(j.endpoints)) urls = j.endpoints;
+      else if (j.rpc && typeof j.rpc === 'object'){
+        urls = Object.values(j.rpc).flat().filter(x => typeof x === 'string');
+      } else if (j.endpoints && typeof j.endpoints === 'object'){
+        urls = Object.values(j.endpoints).flat().filter(x => typeof x === 'string');
+      }
+
+      const added = [];
+      for (const u of urls){
+        if (added.length >= MAX_ADD) break;
+        if (typeof u !== 'string') continue;
+        if (!u.startsWith('https://')) continue;
+        if (u.includes('${') || u.includes('YOUR_') || u.includes('API_KEY')) continue;
+        const clean = u.replace(/\/+$/, '');
+        if (!EVM[0].rpc.includes(clean)){
+          EVM[0].rpc.push(clean);
+          added.push(host(clean));
+        }
+      }
+
+      if (added.length){
+        log(`chainindex: +${added.length} ETH RPC(s) merged: ${added.join(', ')}`, 'DIR', 'g');
+      } else {
+        log(`chainindex: fetched ${urls.length} entries from repo (no new hosts)`, 'DIR', 'i');
+      }
+      return;
+    } catch(e){ /* try next candidate */ }
+  }
+  log('chainindex: directory JSON unreachable (repo layout may have changed)', 'DIR', 'w');
 }
 
 /* ─────────── producer ─────────── */
@@ -1140,6 +1282,61 @@ function renderLive(){
   $('live').textContent = lines.join('\n');
 }
 
+/* ─────────── SUCCESSFUL QUERIES PANEL ─────────── */
+function renderSuccesses(){
+  const box = $('successes');
+  const lines = [];
+  const now = Date.now();
+
+  lines.push('PROVIDER STATS (successful queries only):');
+  lines.push('');
+
+  const entries = [...QLOG.perProvider.entries()].sort((a, b) => b[1].ok - a[1].ok);
+  if (!entries.length){
+    lines.push('  (no successful queries yet — click START SCAN)');
+  } else {
+    lines.push('  ' + 'PROVIDER'.padEnd(30) + 'OK'.padStart(7) + 'FAIL'.padStart(7) + 'LAST'.padStart(9) + 'AVG'.padStart(9));
+    lines.push('  ' + '─'.repeat(30) + ' ' + '─'.repeat(6) + ' ' + '─'.repeat(6) + ' ' + '─'.repeat(8) + ' ' + '─'.repeat(7));
+    for (const [endpoint, s] of entries){
+      const avgMs = s.nMs ? Math.round(s.sumMs / s.nMs) : 0;
+      const lastStr = s.lastOk ? fmtAge(s.lastOk) + ' ago' : 'never';
+      lines.push('  '
+        + endpoint.slice(0, 30).padEnd(30)
+        + String(s.ok).padStart(7)
+        + String(s.fail).padStart(7)
+        + lastStr.padStart(9)
+        + (avgMs ? (avgMs + 'ms') : '—').padStart(9));
+    }
+  }
+
+  lines.push('');
+  lines.push('─'.repeat(74));
+  lines.push('');
+  lines.push('RECENT SUCCESSFUL QUERIES (last ' + QLOG.recent.length + '):');
+  lines.push('');
+
+  if (!QLOG.recent.length){
+    lines.push('  (none yet)');
+  } else {
+    for (const q of QLOG.recent){
+      const time = new Date(q.ts).toTimeString().slice(0,8);
+      const chain = (q.chain || '').slice(0, 8).padEnd(8);
+      const addr = shortenAddr(q.firstAddr).padEnd(16);
+      const sizeStr = '×' + String(q.totalCount).padEnd(2);
+      const endpoint = (q.endpoint || '').slice(0, 26).padEnd(26);
+      const msStr = Math.round(q.ms) + 'ms';
+      const hitsStr = q.hits > 0 ? `  [${q.hits} HIT]` : '';
+      lines.push(`  [${time}] ${chain} ${sizeStr} ${addr} -> ${endpoint} ${msStr.padStart(7)}${hitsStr}`);
+    }
+  }
+
+  lines.push('');
+  lines.push('─'.repeat(74));
+  lines.push(`TOTALS: ${QLOG.totalOk} ok · ${QLOG.totalFail} fail · ${S.hits.length} hit${S.hits.length === 1 ? '' : 's'}`);
+
+  box.textContent = lines.join('\n');
+}
+
 /* ─────────── wiring ─────────── */
 function bindPair(range, num, key){
   const apply = v => { v = Math.max(+range.min, Math.min(+range.max, Math.round(v) || 1));
@@ -1215,6 +1412,9 @@ $('fill').onclick = async () => {
       return;
     }
 
+    $('hint').textContent = 'Refreshing RPC directory…';
+    await refreshChainIndexRPCs();
+
     $('hint').textContent = 'Probing RPC reachability…';
     await probeEndpoints();
 
@@ -1227,7 +1427,9 @@ $('fill').onclick = async () => {
       : 'Self-test failed — see event log.';
 
     renderLive();
+    renderSuccesses();
     setInterval(renderLive, 400);
+    setInterval(renderSuccesses, 500);
   } catch(e){
     $('hint').textContent = 'Boot crashed: ' + e.message;
     log('boot crashed: ' + e.message, 'BOOT', 'e');
